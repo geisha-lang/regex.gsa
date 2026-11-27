@@ -1,0 +1,127 @@
+use regex.{
+    Regex, RegexMatch,
+    compile, regexPattern, regexGroupCount,
+    isMatch, isFullMatch, find, findFrom, findAll, matchGroup,
+    replace, replaceAll, split
+}
+use std.option.{Option, Some, None}
+use std.result.{Ok, Err}
+use std.str.{intToStr, strJoin}
+use std.list.listLen
+use std.buf.{bufNew, bufPushByte, bufToString}
+use sys.io.eprintLn
+use sys.proc.exit
+
+def assertEq(name: String, expected: String, actual: String): Void =
+    if (expected != actual) {
+        eprintLn("FAIL [" + name + "]: expected '" + expected + "', got '" + actual + "'");
+        exit(1)
+    } else ()
+
+def assertTrue(name: String, cond: Bool): Void =
+    if (!cond) {
+        eprintLn("FAIL [" + name + "]: expected true");
+        exit(1)
+    } else ()
+
+def mustCompile(pat: String): Regex = match compile(pat) {
+    Ok(r) -> r,
+    Err(e) -> {
+        eprintLn("FAIL [compile:" + pat + "]: " + e);
+        exit(1);
+        match compile("") { Ok(z) -> z, Err(_) -> mustCompile("") }
+    },
+}
+
+def main(): Void = {
+    // 1. Literals, wildcard, alternation, anchors
+    let rLit = mustCompile("hello");
+    assertEq("pat_get", "hello", regexPattern(rLit));
+    assertTrue("lit_match", isMatch(rLit, "say hello world"));
+    assertTrue("lit_no_match", !isMatch(rLit, "say hi world"));
+    assertTrue("full_match_yes", isFullMatch(rLit, "hello"));
+    assertTrue("full_match_no", !isFullMatch(rLit, "hello!"));
+
+    let rAlt = mustCompile("cat|dog|bird");
+    assertEq("alt_find", "dog", match find(rAlt, "my dog runs") { Some(m) -> m.matchText, None -> "NONE" });
+    let rLeftmost = mustCompile("a|ab");
+    assertEq("alt_leftmost_first", "a", match find(rLeftmost, "ab") { Some(m) -> m.matchText, None -> "NONE" });
+
+    let rAnchor = mustCompile("^foo$");
+    assertTrue("anchor_yes", isMatch(rAnchor, "foo"));
+    assertTrue("anchor_no1", !isMatch(rAnchor, "afoo"));
+    assertTrue("anchor_no2", !isMatch(rAnchor, "foob"));
+
+    let rDot = mustCompile("a.c");
+    assertTrue("dot_yes", isMatch(rDot, "abc"));
+    assertTrue("dot_no_nl", !isMatch(rDot, "a\nc"));
+
+    // 2. Character classes, ranges, negation, shorthands
+    let rClass = mustCompile("[a-z0-9_]+");
+    assertEq("class_find", "var_42", match find(rClass, "###var_42!!!") { Some(m) -> m.matchText, None -> "NONE" });
+    let rNeg = mustCompile("[^0-9]+");
+    assertEq("neg_class", "abc", match find(rNeg, "123abc456") { Some(m) -> m.matchText, None -> "NONE" });
+    let rShort = mustCompile("\\d{4}-\\d{2}-\\d{2}");
+    assertEq("shorthand_date", "2026-11-27", match find(rShort, "date: 2026-11-27 ok") { Some(m) -> m.matchText, None -> "NONE" });
+
+    // 3. Quantifiers: *, +, ?, {m,n} (greedy & lazy)
+    let rGreedy = mustCompile("<.+>");
+    assertEq("greedy", "<a><b>", match find(rGreedy, "<a><b>") { Some(m) -> m.matchText, None -> "NONE" });
+    let rLazy = mustCompile("<.+?>");
+    assertEq("lazy", "<a>", match find(rLazy, "<a><b>") { Some(m) -> m.matchText, None -> "NONE" });
+    let rBounded = mustCompile("^a{2,4}$");
+    assertTrue("bound_1", !isMatch(rBounded, "a"));
+    assertTrue("bound_2", isMatch(rBounded, "aa"));
+    assertTrue("bound_4", isMatch(rBounded, "aaaa"));
+    assertTrue("bound_5", !isMatch(rBounded, "aaaaa"));
+
+    // 4. Capturing groups & non-capturing groups
+    let rCap = mustCompile("(?:https?://)([a-z0-9.-]+):(\\d+)");
+    assertEq("cap_count", "2", intToStr(regexGroupCount(rCap)));
+    match find(rCap, "url=https://api.geisha.dev:8443/v1") {
+        None -> { eprintLn("FAIL [cap_find]: expected match"); exit(1) },
+        Some(m) -> {
+            assertEq("cap_g0", "https://api.geisha.dev:8443", match matchGroup(m, 0) { Some(s) -> s, None -> "" });
+            assertEq("cap_g1", "api.geisha.dev", match matchGroup(m, 1) { Some(s) -> s, None -> "" });
+            assertEq("cap_g2", "8443", match matchGroup(m, 2) { Some(s) -> s, None -> "" });
+            assertTrue("cap_g3_none", match matchGroup(m, 3) { Some(_) -> false, None -> true })
+        },
+    };
+
+    // 5. findAll, replace, replaceAll, split
+    let rKv = mustCompile("([a-z]+)=([0-9]+)");
+    let allM = findAll(rKv, "a=1, b=22, c=333");
+    assertEq("findall_len", "3", intToStr(listLen(allM)));
+    assertEq("replace_first", "a:1, b=22, c=333", replace(rKv, "a=1, b=22, c=333", "$1:$2"));
+    assertEq("replace_all", "a:1, b:22, c:333", replaceAll(rKv, "a=1, b=22, c=333", "$1:$2"));
+    assertEq("replace_dollar", "$a", replace(mustCompile("x"), "x", "$$a"));
+
+    let rSep = mustCompile("[,;\\s]+");
+    let parts = split(rSep, "one, two;  three   four");
+    assertEq("split_join", "one|two|three|four", strJoin(parts, "|"));
+
+    // 6. Anti-ReDoS / Thompson NFA linear-time guarantee: (a+)+$ on "a"*30 + "b"
+    // Backtracking engines take O(2^30) (~10^9 steps); PikeVM finishes in microseconds!
+    let evil = mustCompile("^(a+)+$");
+    let buf = bufNew();
+    let i = cellNew(0);
+    while (cellGet(i) < 35) {
+        bufPushByte(buf, 97);
+        cellSet(i, cellGet(i) + 1)
+    };
+    bufPushByte(buf, 98);
+    assertTrue("no_redos_blowup", !isMatch(evil, bufToString(buf)));
+
+    // 7. Zero-width cycle safety: (a*)*
+    let rZero = mustCompile("(a*)*b");
+    assertTrue("zero_width_cycle", isMatch(rZero, "aaab"));
+
+    // 8. Invalid pattern error handling
+    assertTrue("err_unclosed_paren", match compile("(abc") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_unclosed_class", match compile("[a-z") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_dangling_quant", match compile("*abc") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_bad_range", match compile("[z-a]") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_bad_brace", match compile("a{5,2}") { Ok(_) -> false, Err(_) -> true });
+
+    printLn("regex: all tests passed")
+}
