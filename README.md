@@ -1,4 +1,4 @@
-# regex (`geisha-lang/regex`)
+# regex.gsa (`geisha-lang/regex.gsa`)
 
 Pure-Geisha Thompson NFA / PikeVM regular expression engine with guaranteed $O(M \cdot N)$ worst-case matching time (zero catastrophic backtracking / ReDoS immunity). Portable across `native` (Linux / macOS / Windows), `wasm32`, and `js`.
 
@@ -29,7 +29,7 @@ Pure-Geisha Thompson NFA / PikeVM regular expression engine with guaranteed $O(M
 
 ```toml
 [deps]
-regex = { git = "github.com/geisha-lang/regex", version = "0.1.0" }
+regex = { git = "github.com/geisha-lang/regex.gsa", version = "0.1.1" }
 ```
 
 ```geisha
