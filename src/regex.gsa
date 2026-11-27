@@ -757,6 +757,15 @@ pub def matchGroup(m: RegexMatch, index: Int): Option String =
         cellGet(out)
     }
 
+def utf8CharWidth(b0: Int): Int = {
+    let b = b0 & 255;
+    if (b < 128) 1
+    else if ((b & 224) == 192) 2
+    else if ((b & 240) == 224) 3
+    else if ((b & 248) == 240) 4
+    else 1
+}
+
 /// Find all non-overlapping matches of `re` in `input`, left-to-right.
 pub def findAll(re: Regex, input: String): List RegexMatch = {
     let n = strLen(input);
@@ -770,9 +779,13 @@ pub def findAll(re: Regex, input: String): List RegexMatch = {
                 cellSet(accRev, Cons(m, cellGet(accRev)));
                 if (m.matchEnd > m.matchStart) {
                     cellSet(pos, m.matchEnd)
+                } else if (m.matchEnd < n) {
+                    // Advance by full UTF-8 codepoint width to avoid landing inside a multi-byte sequence
+                    let step = utf8CharWidth(strByteAt(input, m.matchEnd));
+                    let nextPos = m.matchEnd + step;
+                    cellSet(pos, if (nextPos > n) n else nextPos)
                 } else {
-                    // Advance by 1 byte on zero-length match to guarantee progress
-                    cellSet(pos, m.matchEnd + 1)
+                    cellSet(pos, n + 1)
                 }
             },
         }

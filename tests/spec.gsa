@@ -112,9 +112,12 @@ def main(): Void = {
     bufPushByte(buf, 98);
     assertTrue("no_redos_blowup", !isMatch(evil, bufToString(buf)));
 
-    // 7. Zero-width cycle safety: (a*)*
+    // 7. Zero-width cycle safety & UTF-8 zero-width stepping
     let rZero = mustCompile("(a*)*b");
     assertTrue("zero_width_cycle", isMatch(rZero, "aaab"));
+    let rEmpty = mustCompile("");
+    assertEq("utf8_zero_width_replace", "|中|文|a|", replaceAll(rEmpty, "中文a", "|"));
+    assertEq("utf8_zero_width_split", "|中|文|a|", strJoin(split(rEmpty, "中文a"), "|"));
 
     // 8. Invalid pattern error handling
     assertTrue("err_unclosed_paren", match compile("(abc") { Ok(_) -> false, Err(_) -> true });
