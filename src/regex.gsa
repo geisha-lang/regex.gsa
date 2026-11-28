@@ -18,9 +18,9 @@ pub data Regex {
     MkRegex {
         rePattern: String,
         reGroupCount: Int,
-        reInsts: MutArray Inst,
+        reInsts: ImmArray Inst,
         reInstCount: Int,
-        reClasses: MutArray (MutArray Int),
+        reClasses: ImmArray (ImmArray Int),
     },
 }
 
@@ -42,7 +42,7 @@ data RegexAst {
     REmpty,
     RLit(Int),
     RAny,
-    RClass(MutArray Int),
+    RClass(ImmArray Int),
     RAnchorStart,
     RAnchorEnd,
     RSeq(RegexAst, RegexAst),
@@ -69,65 +69,85 @@ data Inst {
 }
 
 data Thread {
-    MkThread(Int, MutArray Int),
-}
-
-data Parser {
-    MkParser {
-        pSrc: String,
-        pLen: Int,
-        pPos: Cell Int,
-        pGroups: Cell Int,
-    },
+    MkThread(Int, List Int),
 }
 
 // ============================================================================
 // 256-bit Character Class Helpers (8 x 32-bit Int words)
 // ============================================================================
 
-def classNew(): MutArray Int = arrayNew(8, 0)
+verified def classNew(): MutArray Int
+    ensures r -> arrayLen(r) == 8
+= arrayNew(8, 0)
 
-def classSetByte(bm: MutArray Int, b0: Int): Void = {
+verified def classSetByte(bm: MutArray Int, b0: Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= {
     let b = b0 & 255;
     let w = b >>> 5;
     let bit = 1 << (b & 31);
     arraySet(bm, w, arrayGet(bm, w) | bit)
 }
 
-def classSetRange(bm: MutArray Int, lo: Int, hi: Int): Void = {
-    let c = cellNew(lo);
-    while (cellGet(c) <= hi) {
-        classSetByte(bm, cellGet(c));
-        cellSet(c, cellGet(c) + 1)
+verified def classSetRangeLoop(bm: MutArray Int, c: Int, hi: Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= if (c > hi) ()
+    else {
+        classSetByte(bm, c);
+        if (c >= 2147483647) ()
+        else classSetRangeLoop(bm, c + 1, hi)
     }
-}
 
-def classInvert(bm: MutArray Int): Void = {
+verified def classSetRange(bm: MutArray Int, lo: Int, hi: Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= classSetRangeLoop(bm, lo, hi)
+
+verified def classInvert(bm: MutArray Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= {
     let i = cellNew(0);
-    while (cellGet(i) < 8) {
+    while (cellGet(i) < 8)
+        invariant 0 <= cellGet(i) && cellGet(i) <= 8 && arrayLen(bm) == 8
+        decreases 8 - cellGet(i)
+    {
         let idx = cellGet(i);
         arraySet(bm, idx, ~(arrayGet(bm, idx)));
         cellSet(i, idx + 1)
     }
 }
 
-def classHasByte(bm: MutArray Int, b0: Int): Bool = {
-    let b = b0 & 255;
-    let w = b >>> 5;
-    let bit = 1 << (b & 31);
-    (arrayGet(bm, w) & bit) != 0
-}
+verified def classHasByte(bm: ImmArray Int, b0: Int): Bool =
+    if (immArrayLen(bm) < 8) false
+    else {
+        let b = b0 & 255;
+        let w = b >>> 5;
+        let bit = 1 << (b & 31);
+        (immArrayGet(bm, w) & bit) != 0
+    }
 
-def classAddDigit(bm: MutArray Int): Void = classSetRange(bm, 48, 57)
+verified def classAddDigit(bm: MutArray Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= classSetRange(bm, 48, 57)
 
-def classAddWord(bm: MutArray Int): Void = {
+verified def classAddWord(bm: MutArray Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= {
     classSetRange(bm, 48, 57);
     classSetRange(bm, 65, 90);
     classSetRange(bm, 97, 122);
     classSetByte(bm, 95)
 }
 
-def classAddSpace(bm: MutArray Int): Void = {
+verified def classAddSpace(bm: MutArray Int): Void
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= {
     classSetByte(bm, 32);
     classSetByte(bm, 9);
     classSetByte(bm, 10);
@@ -136,53 +156,66 @@ def classAddSpace(bm: MutArray Int): Void = {
     classSetByte(bm, 12)
 }
 
-def classUnionInverted(dst: MutArray Int, sub: MutArray Int): Void = {
+verified def classUnionInverted(dst: MutArray Int, sub: MutArray Int): Void
+    requires arrayLen(dst) == 8 && arrayLen(sub) == 8
+    ensures arrayLen(dst) == 8
+= {
     let i = cellNew(0);
-    while (cellGet(i) < 8) {
+    while (cellGet(i) < 8)
+        invariant 0 <= cellGet(i) && cellGet(i) <= 8 && arrayLen(dst) == 8 && arrayLen(sub) == 8
+        decreases 8 - cellGet(i)
+    {
         let idx = cellGet(i);
         arraySet(dst, idx, arrayGet(dst, idx) | (~(arrayGet(sub, idx))));
         cellSet(i, idx + 1)
     }
 }
 
-def addShorthandToClass(bm: MutArray Int, esc: Int): Bool =
-    if (esc == 100) { classAddDigit(bm); true }       // \d
-    else if (esc == 68) { let t = classNew(); classAddDigit(t); classUnionInverted(bm, t); true } // \D
-    else if (esc == 119) { classAddWord(bm); true }   // \w
-    else if (esc == 87) { let t = classNew(); classAddWord(t); classUnionInverted(bm, t); true }  // \W
-    else if (esc == 115) { classAddSpace(bm); true }  // \s
-    else if (esc == 83) { let t = classNew(); classAddSpace(t); classUnionInverted(bm, t); true } // \S
+verified def addShorthandToClass(bm: MutArray Int, esc: Int): Bool
+    requires arrayLen(bm) == 8
+    ensures arrayLen(bm) == 8
+= if (esc == 100) { classAddDigit(bm); true } // \d
+    else if (esc == 68) { let t = arrayNew(8, 0); classAddDigit(t); classUnionInverted(bm, t); true } // \D
+    else if (esc == 119) { classAddWord(bm); true } // \w
+    else if (esc == 87) { let t = arrayNew(8, 0); classAddWord(t); classUnionInverted(bm, t); true } // \W
+    else if (esc == 115) { classAddSpace(bm); true } // \s
+    else if (esc == 83) { let t = arrayNew(8, 0); classAddSpace(t); classUnionInverted(bm, t); true } // \S
     else false
 
-def escapeLiteralByte(esc: Int): Int =
-    if (esc == 110) 10       // \n
-    else if (esc == 114) 13  // \r
-    else if (esc == 116) 9   // \t
+verified def escapeLiteralByte(esc: Int): Int =
+    if (esc == 110) 10 // \n
+    else if (esc == 114) 13 // \r
+    else if (esc == 116) 9 // \t
     else esc
 
 // ============================================================================
 // Recursive-Descent Regex Parser
 // ============================================================================
 
-def pPeek(p: Parser): Int = {
-    let pos = cellGet(p.pPos);
-    if (pos >= p.pLen) -1 else strByteAt(p.pSrc, pos)
-}
+verified def pPeek(src: String, len: Int, pos: Int): Int
+    requires len == strLen(src) && 0 <= pos && pos <= len
+= if (pos >= len) -1 else strByteAt(src, pos)
 
-def pNext(p: Parser): Int = {
-    let pos = cellGet(p.pPos);
-    if (pos >= p.pLen) -1
+verified def pNext(src: String, len: Int, pPos: Cell Int): Int
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len
+    ensures r -> 0 <= cellGet(pPos) && cellGet(pPos) <= len && ((old(cellGet(pPos)) < len) ==> (cellGet(pPos) == old(cellGet(pPos)) + 1 && r >= 0)) && ((old(cellGet(pPos)) >= len) ==> (cellGet(pPos) == len && r == -1))
+= {
+    let pos = cellGet(pPos);
+    if (pos >= len) -1
     else {
-        cellSet(p.pPos, pos + 1);
-        strByteAt(p.pSrc, pos)
+        cellSet(pPos, pos + 1);
+        strByteAt(src, pos)
     }
 }
 
-def parseClassAtom(p: Parser, bm: MutArray Int): Result (Option Int) String = {
-    let b = pNext(p);
+verified def parseClassAtom(src: String, len: Int, pPos: Cell Int, bm: MutArray Int): Result (Option Int) String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && arrayLen(bm) == 8
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && arrayLen(bm) == 8
+= {
+    let b = pNext(src, len, pPos);
     if (b < 0) Err("regex: unterminated character class '['")
     else if (b == 92) {
-        let esc = pNext(p);
+        let esc = pNext(src, len, pPos);
         if (esc < 0) Err("regex: trailing backslash in character class")
         else if (addShorthandToClass(bm, esc)) Ok(None)
         else {
@@ -196,94 +229,124 @@ def parseClassAtom(p: Parser, bm: MutArray Int): Result (Option Int) String = {
     }
 }
 
-def parseCharClass(p: Parser): Result RegexAst String = {
-    let bm = classNew();
-    let negated = if (pPeek(p) == 94) { let _ = pNext(p); true } else false;
-    let first = cellNew(true);
-    let done = cellNew(false);
-    let errOpt: Cell (Option String) = cellNew(None);
-
-    while (!cellGet(done) && match cellGet(errOpt) { None -> true, Some(_) -> false }) {
-        let c = pPeek(p);
-        if (c < 0) {
-            cellSet(errOpt, Some("regex: unterminated character class '['"))
-        } else if (c == 93 && !cellGet(first)) {
-            let _ = pNext(p);
-            cellSet(done, true)
+verified def parseCharClassLoop(src: String, len: Int, pPos: Cell Int, bm: MutArray Int, first: Bool): Result Void String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && arrayLen(bm) == 8
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && arrayLen(bm) == 8
+= {
+    let c = pPeek(src, len, cellGet(pPos));
+    if (c < 0) {
+        Err("regex: unterminated character class '['")
+    } else if (c == 93 && !first) {
+        let _ = pNext(src, len, pPos);
+        Ok(())
+    } else {
+        let startRes = parseClassAtom(src, len, pPos, bm);
+        if (match startRes { Err(_) -> true, Ok(_) -> false }) {
+            match startRes { Err(e) -> Err(e), Ok(_) -> Ok(()) }
         } else {
-            cellSet(first, false);
-            match parseClassAtom(p, bm) {
-                Err(e) -> cellSet(errOpt, Some(e)),
-                Ok(startOpt) -> {
-                    if (pPeek(p) == 45) {
-                        let nextPos = cellGet(p.pPos) + 1;
-                        if (nextPos < p.pLen && strByteAt(p.pSrc, nextPos) != 93) {
-                            let _ = pNext(p); // consume '-'
-                            match startOpt {
-                                None -> cellSet(errOpt, Some("regex: invalid range after shorthand class")),
-                                Some(lo) -> match parseClassAtom(p, bm) {
-                                    Err(e) -> cellSet(errOpt, Some(e)),
-                                    Ok(None) -> cellSet(errOpt, Some("regex: invalid range endpoint in character class")),
-                                    Ok(Some(hi)) -> {
-                                        if (hi < lo) cellSet(errOpt, Some("regex: reversed character range in '[...]'"))
-                                        else classSetRange(bm, lo, hi)
-                                    },
-                                },
+            let startOpt = match startRes { Ok(v) -> v, Err(_) -> None };
+            let pos1 = cellGet(pPos);
+            if (pos1 < len - 1 && strByteAt(src, pos1) == 45 && strByteAt(src, pos1 + 1) != 93) {
+                let _ = pNext(src, len, pPos); // consume '-'
+                if (match startOpt { None -> true, Some(_) -> false }) {
+                    Err("regex: invalid range after shorthand class")
+                } else {
+                    let lo = match startOpt { Some(v) -> v, None -> 0 };
+                    let endRes = parseClassAtom(src, len, pPos, bm);
+                    if (match endRes { Err(_) -> true, Ok(_) -> false }) {
+                        match endRes { Err(e) -> Err(e), Ok(_) -> Ok(()) }
+                    } else {
+                        let endOpt = match endRes { Ok(v) -> v, Err(_) -> None };
+                        if (match endOpt { None -> true, Some(_) -> false }) {
+                            Err("regex: invalid range endpoint in character class")
+                        } else {
+                            let hi = match endOpt { Some(v) -> v, None -> 0 };
+                            if (hi < lo) Err("regex: reversed character range in '[...]'")
+                            else {
+                                classSetRange(bm, lo, hi);
+                                parseCharClassLoop(src, len, pPos, bm, false)
                             }
-                        } else ()
-                    } else ()
-                },
+                        }
+                    }
+                }
+            } else {
+                parseCharClassLoop(src, len, pPos, bm, false)
             }
         }
-    };
-
-    match cellGet(errOpt) {
-        Some(e) -> Err(e),
-        None -> {
-            if (negated) classInvert(bm) else ();
-            Ok(RClass(bm))
-        },
     }
 }
 
-def parseUint(p: Parser): Result Int String = {
-    let acc = cellNew(0);
-    let count = cellNew(0);
-    let overflow = cellNew(false);
-    while (pPeek(p) >= 0 && isDigitByte(pPeek(p))) {
-        let d = pNext(p) - 48;
-        if (cellGet(acc) > 100000) cellSet(overflow, true)
-        else cellSet(acc, cellGet(acc) * 10 + d);
-        cellSet(count, cellGet(count) + 1)
-    };
-    if (cellGet(count) == 0) Err("regex: expected integer in repetition quantifier")
-    else if (cellGet(overflow)) Err("regex: repetition count too large")
-    else Ok(cellGet(acc))
+verified def parseCharClass(src: String, len: Int, pPos: Cell Int): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len
+= {
+    let bm = arrayNew(8, 0);
+    let negated = if (pPeek(src, len, cellGet(pPos)) == 94) { let _ = pNext(src, len, pPos); true } else false;
+    let loopRes = parseCharClassLoop(src, len, pPos, bm, true);
+    if (match loopRes { Err(_) -> true, Ok(_) -> false }) {
+        match loopRes { Err(e) -> Err(e), Ok(_) -> Ok(REmpty) }
+    } else {
+        if (negated) classInvert(bm) else ();
+        Ok(RClass(arrayFreeze(bm)))
+    }
 }
 
-def parseBraceQuant(p: Parser): Result (Int, Option Int) String = {
-    let _ = pNext(p); // consume '{'
-    let minVal = parseUint(p)?;
+verified def parseUintLoop(src: String, len: Int, pos: Int, acc: Int, count: Int, overflow: Bool): Result (Int, Int) String
+    requires len == strLen(src) && 0 <= pos && pos <= len && count >= 0
+    ensures r -> match r {
+        Ok((_, np)) -> 0 <= np && np <= len,
+        Err(_) -> true,
+    }
+    decreases len - pos
+= {
+    let c = pPeek(src, len, pos);
+    if (c >= 0 && isDigitByte(c)) {
+        let d = c - 48;
+        if (count >= 1000000) {
+            Err("regex: repetition count too large")
+        } else {
+            let (nextAcc, nextOverflow) = if (overflow || acc > 100000) (acc, true) else (acc * 10 + d, false);
+            parseUintLoop(src, len, pos + 1, nextAcc, count + 1, nextOverflow)
+        }
+    } else {
+        if (count == 0) Err("regex: expected integer in repetition quantifier")
+        else if (overflow) Err("regex: repetition count too large")
+        else Ok((acc, pos))
+    }
+}
+
+verified def parseUint(src: String, len: Int, pos: Int): Result (Int, Int) String
+    requires len == strLen(src) && 0 <= pos && pos <= len
+    ensures r -> match r {
+        Ok((_, np)) -> 0 <= np && np <= len,
+        Err(_) -> true,
+    }
+= parseUintLoop(src, len, pos, 0, 0, false)
+
+verified def parseBraceQuant(src: String, len: Int, pos: Int): Result (Int, Option Int, Int) String
+    requires len == strLen(src) && 0 <= pos && pos < len
+    ensures r -> match r {
+        Ok((_, _, np)) -> 0 <= np && np <= len,
+        Err(_) -> true,
+    }
+= {
+    let pos1 = pos + 1; // consume '{'
+    let (minVal, pos2) = parseUint(src, len, pos1)?;
     if (minVal > 1000) Err("regex: repetition count exceeds limit (1000)")
     else {
-        let c = pPeek(p);
+        let c = pPeek(src, len, pos2);
         if (c == 125) {
-            let _ = pNext(p);
-            Ok((minVal, Some(minVal)))
+            Ok((minVal, Some(minVal), pos2 + 1))
         } else if (c == 44) {
-            let _ = pNext(p);
-            if (pPeek(p) == 125) {
-                let _ = pNext(p);
-                Ok((minVal, None))
+            let pos3 = pos2 + 1;
+            if (pPeek(src, len, pos3) == 125) {
+                Ok((minVal, None, pos3 + 1))
             } else {
-                let maxVal = parseUint(p)?;
+                let (maxVal, pos4) = parseUint(src, len, pos3)?;
                 if (maxVal > 1000) Err("regex: repetition upper bound exceeds limit (1000)")
                 else if (maxVal < minVal) Err("regex: repetition upper bound smaller than lower bound")
-                else if (pPeek(p) != 125) Err("regex: expected '}' closing repetition quantifier")
-                else {
-                    let _ = pNext(p);
-                    Ok((minVal, Some(maxVal)))
-                }
+                else if (pPeek(src, len, pos4) != 125) Err("regex: expected '}' closing repetition quantifier")
+                else Ok((minVal, Some(maxVal), pos4 + 1))
             }
         } else {
             Err("regex: expected ',' or '}' in repetition quantifier")
@@ -291,45 +354,57 @@ def parseBraceQuant(p: Parser): Result (Int, Option Int) String = {
     }
 }
 
-def parseAtom(p: Parser): Result RegexAst String = {
-    let c = pPeek(p);
+verified def parseAtom(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= {
+    let c = pPeek(src, len, cellGet(pPos));
     if (c == 46) {
-        let _ = pNext(p);
+        let _ = pNext(src, len, pPos);
         Ok(RAny)
     } else if (c == 94) {
-        let _ = pNext(p);
+        let _ = pNext(src, len, pPos);
         Ok(RAnchorStart)
     } else if (c == 36) {
-        let _ = pNext(p);
+        let _ = pNext(src, len, pPos);
         Ok(RAnchorEnd)
     } else if (c == 91) {
-        let _ = pNext(p);
-        parseCharClass(p)
+        let _ = pNext(src, len, pPos);
+        parseCharClass(src, len, pPos)
     } else if (c == 40) {
-        let _ = pNext(p);
-        let pos = cellGet(p.pPos);
-        let isNonCap = pos + 1 < p.pLen && strByteAt(p.pSrc, pos) == 63 && strByteAt(p.pSrc, pos + 1) == 58;
-        let groupIdx = if (isNonCap) {
-            cellSet(p.pPos, pos + 2);
-            0
+        let _ = pNext(src, len, pPos);
+        let pos = cellGet(pPos);
+        let isNonCap = pos < len - 1 && strByteAt(src, pos) == 63 && strByteAt(src, pos + 1) == 58;
+        if (isNonCap) {
+            cellSet(pPos, pos + 2);
+            let rInner = parseAlt(src, len, pPos, pGroups);
+            if (match rInner { Err(_) -> true, Ok(_) -> false }) rInner
+            else if (pPeek(src, len, cellGet(pPos)) != 41) Err("regex: unclosed group '('")
+            else {
+                let _ = pNext(src, len, pPos);
+                rInner
+            }
+        } else if (cellGet(pGroups) >= 1000000) {
+            Err("regex: too many capturing groups")
         } else {
-            let g = cellGet(p.pGroups) + 1;
-            cellSet(p.pGroups, g);
-            g
-        };
-        let inner = parseAlt(p)?;
-        if (pPeek(p) != 41) Err("regex: unclosed group '('")
-        else {
-            let _ = pNext(p);
-            if (groupIdx == 0) Ok(inner) else Ok(RGroup(groupIdx, inner))
+            let groupIdx = cellGet(pGroups) + 1;
+            cellSet(pGroups, groupIdx);
+            let rInner = parseAlt(src, len, pPos, pGroups);
+            if (match rInner { Err(_) -> true, Ok(_) -> false }) rInner
+            else if (pPeek(src, len, cellGet(pPos)) != 41) Err("regex: unclosed group '('")
+            else {
+                let _ = pNext(src, len, pPos);
+                let inner = match rInner { Ok(a) -> a, Err(_) -> REmpty };
+                Ok(RGroup(groupIdx, inner))
+            }
         }
     } else if (c == 92) {
-        let _ = pNext(p);
-        let esc = pNext(p);
+        let _ = pNext(src, len, pPos);
+        let esc = pNext(src, len, pPos);
         if (esc < 0) Err("regex: trailing backslash '\\'")
         else {
-            let bm = classNew();
-            if (addShorthandToClass(bm, esc)) Ok(RClass(bm))
+            let bm = arrayNew(8, 0);
+            if (addShorthandToClass(bm, esc)) Ok(RClass(arrayFreeze(bm)))
             else Ok(RLit(escapeLiteralByte(esc)))
         }
     } else if (c == 42 || c == 43 || c == 63 || c == 123) {
@@ -337,72 +412,97 @@ def parseAtom(p: Parser): Result RegexAst String = {
     } else if (c == 41) {
         Err("regex: unmatched closing ')'")
     } else {
-        let _ = pNext(p);
+        let _ = pNext(src, len, pPos);
         Ok(RLit(c))
     }
 }
 
-def parseQuant(p: Parser): Result RegexAst String = {
-    let atom = parseAtom(p)?;
-    let c = pPeek(p);
-    if (c == 42) {
-        let _ = pNext(p);
-        let greedy = if (pPeek(p) == 63) { let _ = pNext(p); false } else true;
-        Ok(RRepeat { repBody: atom, repMin: 0, repMax: None, repGreedy: greedy })
-    } else if (c == 43) {
-        let _ = pNext(p);
-        let greedy = if (pPeek(p) == 63) { let _ = pNext(p); false } else true;
-        Ok(RRepeat { repBody: atom, repMin: 1, repMax: None, repGreedy: greedy })
-    } else if (c == 63) {
-        let _ = pNext(p);
-        let greedy = if (pPeek(p) == 63) { let _ = pNext(p); false } else true;
-        Ok(RRepeat { repBody: atom, repMin: 0, repMax: Some(1), repGreedy: greedy })
-    } else if (c == 123) {
-        let (lo, hiOpt) = parseBraceQuant(p)?;
-        let greedy = if (pPeek(p) == 63) { let _ = pNext(p); false } else true;
-        Ok(RRepeat { repBody: atom, repMin: lo, repMax: hiOpt, repGreedy: greedy })
+verified def parseQuant(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= {
+    let rAtom = parseAtom(src, len, pPos, pGroups);
+    if (match rAtom { Err(_) -> true, Ok(_) -> false }) rAtom
+    else {
+        let atom = match rAtom { Ok(a) -> a, Err(_) -> REmpty };
+        let c = pPeek(src, len, cellGet(pPos));
+        if (c == 42) {
+            let _ = pNext(src, len, pPos);
+            let greedy = if (pPeek(src, len, cellGet(pPos)) == 63) { let _ = pNext(src, len, pPos); false } else true;
+            Ok(RRepeat { repBody: atom, repMin: 0, repMax: None, repGreedy: greedy })
+        } else if (c == 43) {
+            let _ = pNext(src, len, pPos);
+            let greedy = if (pPeek(src, len, cellGet(pPos)) == 63) { let _ = pNext(src, len, pPos); false } else true;
+            Ok(RRepeat { repBody: atom, repMin: 1, repMax: None, repGreedy: greedy })
+        } else if (c == 63) {
+            let _ = pNext(src, len, pPos);
+            let greedy = if (pPeek(src, len, cellGet(pPos)) == 63) { let _ = pNext(src, len, pPos); false } else true;
+            Ok(RRepeat { repBody: atom, repMin: 0, repMax: Some(1), repGreedy: greedy })
+        } else if (c == 123) {
+            let rBq = parseBraceQuant(src, len, cellGet(pPos));
+            if (match rBq { Err(_) -> true, Ok(_) -> false }) {
+                match rBq { Err(e) -> Err(e), Ok(_) -> Err("") }
+            } else {
+                let lo = match rBq { Ok((v, _, _)) -> v, Err(_) -> 0 };
+                let hiOpt = match rBq { Ok((_, h, _)) -> h, Err(_) -> None };
+                let nextPos = match rBq { Ok((_, _, np)) -> np, Err(_) -> cellGet(pPos) };
+                cellSet(pPos, nextPos);
+                let greedy = if (pPeek(src, len, cellGet(pPos)) == 63) { let _ = pNext(src, len, pPos); false } else true;
+                Ok(RRepeat { repBody: atom, repMin: lo, repMax: hiOpt, repGreedy: greedy })
+            }
+        } else {
+            Ok(atom)
+        }
+    }
+}
+
+verified def parseSeqLoop(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int, cur: RegexAst, hasAny: Bool): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= {
+    let c = pPeek(src, len, cellGet(pPos));
+    if (c < 0 || c == 124 || c == 41) {
+        Ok(cur)
     } else {
-        Ok(atom)
+        let rPart = parseQuant(src, len, pPos, pGroups);
+        if (match rPart { Err(_) -> true, Ok(_) -> false }) rPart
+        else {
+            let part = match rPart { Ok(p) -> p, Err(_) -> REmpty };
+            let nextCur = if (!hasAny) part else RSeq(cur, part);
+            parseSeqLoop(src, len, pPos, pGroups, nextCur, true)
+        }
     }
 }
 
-def parseSeq(p: Parser): Result RegexAst String = {
-    let cur = cellNew(REmpty);
-    let hasAny = cellNew(false);
-    let errOpt: Cell (Option String) = cellNew(None);
-    while (pPeek(p) >= 0 && pPeek(p) != 124 && pPeek(p) != 41 && match cellGet(errOpt) { None -> true, Some(_) -> false }) {
-        match parseQuant(p) {
-            Err(e) -> cellSet(errOpt, Some(e)),
-            Ok(part) -> {
-                if (!cellGet(hasAny)) {
-                    cellSet(cur, part);
-                    cellSet(hasAny, true)
-                } else {
-                    cellSet(cur, RSeq(cellGet(cur), part))
-                }
-            },
-        }
-    };
-    match cellGet(errOpt) {
-        Some(e) -> Err(e),
-        None -> Ok(cellGet(cur)),
+verified def parseSeq(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= parseSeqLoop(src, len, pPos, pGroups, REmpty, false)
+
+verified def parseAltLoop(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int, acc: RegexAst): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= if (pPeek(src, len, cellGet(pPos)) == 124) {
+    let _ = pNext(src, len, pPos);
+    let rRhs = parseSeq(src, len, pPos, pGroups);
+    if (match rRhs { Err(_) -> true, Ok(_) -> false }) rRhs
+    else {
+        let rhs = match rRhs { Ok(a) -> a, Err(_) -> REmpty };
+        parseAltLoop(src, len, pPos, pGroups, RAlt(acc, rhs))
     }
+} else {
+    Ok(acc)
 }
 
-def parseAlt(p: Parser): Result RegexAst String = {
-    let lhs = parseSeq(p)?;
-    let acc = cellNew(lhs);
-    let errOpt: Cell (Option String) = cellNew(None);
-    while (pPeek(p) == 124 && match cellGet(errOpt) { None -> true, Some(_) -> false }) {
-        let _ = pNext(p);
-        match parseSeq(p) {
-            Err(e) -> cellSet(errOpt, Some(e)),
-            Ok(rhs) -> cellSet(acc, RAlt(cellGet(acc), rhs)),
-        }
-    };
-    match cellGet(errOpt) {
-        Some(e) -> Err(e),
-        None -> Ok(cellGet(acc)),
+verified def parseAlt(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
+    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
+    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
+= {
+    let rLhs = parseSeq(src, len, pPos, pGroups);
+    if (match rLhs { Err(_) -> true, Ok(_) -> false }) rLhs
+    else {
+        let lhs = match rLhs { Ok(a) -> a, Err(_) -> REmpty };
+        parseAltLoop(src, len, pPos, pGroups, lhs)
     }
 }
 
@@ -410,13 +510,32 @@ def parseAlt(p: Parser): Result RegexAst String = {
 // AST -> PikeVM Bytecode Compiler
 // ============================================================================
 
-def emitInst(insts: Vec Inst, inst: Inst): Int = {
+verified def emitInst(insts: Vec Inst, inst: Inst): Int = {
     let pc = vecLen(insts);
     vecPush(insts, inst);
     pc
 }
 
-def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Void = match ast {
+verified def emitRepeatMin(body: RegexAst, rem: Int, insts: Vec Inst, classes: Vec (ImmArray Int)): Void =
+    if (rem <= 0) ()
+    else {
+        compileNode(body, insts, classes);
+        emitRepeatMin(body, rem - 1, insts, classes)
+    }
+
+verified def emitRepeatExtra(body: RegexAst, rem: Int, repGreedy: Bool, insts: Vec Inst, classes: Vec (ImmArray Int)): Void =
+    if (rem <= 0) ()
+    else {
+        let splitPc = emitInst(insts, ISplit(0, 0));
+        let bodyStart = vecLen(insts);
+        compileNode(body, insts, classes);
+        let after = vecLen(insts);
+        if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
+        else vecSet(insts, splitPc, ISplit(after, bodyStart));
+        emitRepeatExtra(body, rem - 1, repGreedy, insts, classes)
+    }
+
+verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (ImmArray Int)): Void = match ast {
     REmpty -> (),
     RLit(b) -> { let _ = emitInst(insts, IChar(b)); () },
     RAny -> { let _ = emitInst(insts, IAny); () },
@@ -450,15 +569,9 @@ def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Vo
         ()
     },
     RRepeat { repBody, repMin, repMax, repGreedy } -> {
-        // Emit `repMin` mandatory copies
-        let i = cellNew(0);
-        while (cellGet(i) < repMin) {
-            compileNode(repBody, insts, classes);
-            cellSet(i, cellGet(i) + 1)
-        };
+        emitRepeatMin(repBody, repMin, insts, classes);
         match repMax {
             None -> {
-                // Zero or more additional copies
                 let splitPc = emitInst(insts, ISplit(0, 0));
                 let bodyStart = vecLen(insts);
                 compileNode(repBody, insts, classes);
@@ -467,272 +580,389 @@ def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Vo
                 if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
                 else vecSet(insts, splitPc, ISplit(after, bodyStart))
             },
-            Some(hi) -> {
-                let extra = hi - repMin;
-                let k = cellNew(0);
-                while (cellGet(k) < extra) {
-                    let splitPc = emitInst(insts, ISplit(0, 0));
-                    let bodyStart = vecLen(insts);
-                    compileNode(repBody, insts, classes);
-                    let after = vecLen(insts);
-                    if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
-                    else vecSet(insts, splitPc, ISplit(after, bodyStart));
-                    cellSet(k, cellGet(k) + 1)
-                }
-            },
+            Some(hi) -> emitRepeatExtra(repBody, hi - repMin, repGreedy, insts, classes),
         }
     },
 }
 
 /// Compile a regular expression pattern into a reusable `Regex`.
-pub def compile(pattern: String): Result Regex String = {
-    let p = MkParser {
-        pSrc: pattern,
-        pLen: strLen(pattern),
-        pPos: cellNew(0),
-        pGroups: cellNew(0),
-    };
-    let ast = parseAlt(p)?;
-    if (cellGet(p.pPos) != p.pLen) {
+pub verified def compile(pattern: String): Result Regex String = {
+    let patLen = strLen(pattern);
+    let pPos = cellNew(0);
+    let pGroups = cellNew(0);
+    let ast = parseAlt(pattern, patLen, pPos, pGroups)?;
+    if (cellGet(pPos) != patLen) {
         Err("regex: unexpected trailing ')'")
     } else {
         let insts: Vec Inst = vecNew();
-        let classes: Vec (MutArray Int) = vecNew();
+        let classes: Vec (ImmArray Int) = vecNew();
         let _ = emitInst(insts, ISave(0));
         compileNode(ast, insts, classes);
         let _ = emitInst(insts, ISave(1));
         let _ = emitInst(insts, IMatch);
 
         let nInsts = vecLen(insts);
-        let instArr = arrayNew(nInsts, IMatch);
-        let i = cellNew(0);
-        while (cellGet(i) < nInsts) {
-            let idx = cellGet(i);
-            arraySet(instArr, idx, vecGetOr(insts, idx, IMatch));
-            cellSet(i, idx + 1)
-        };
-
         let nClasses = vecLen(classes);
-        let emptyCls = classNew();
-        let clsArr = arrayNew(nClasses, emptyCls);
-        let c = cellNew(0);
-        while (cellGet(c) < nClasses) {
-            let idx = cellGet(c);
-            arraySet(clsArr, idx, vecGetOr(classes, idx, emptyCls));
-            cellSet(c, idx + 1)
-        };
+        if (nInsts <= 0 || nClasses < 0) {
+            Err("regex: internal bytecode size error")
+        } else {
+            let instArr = arrayNew(nInsts, IMatch);
+            let i = cellNew(0);
+            while (cellGet(i) < nInsts)
+                invariant 0 <= cellGet(i) && cellGet(i) <= nInsts && arrayLen(instArr) == nInsts
+                decreases nInsts - cellGet(i)
+            {
+                let idx = cellGet(i);
+                arraySet(instArr, idx, vecGetOr(insts, idx, IMatch));
+                cellSet(i, idx + 1)
+            };
 
-        Ok(MkRegex {
-            rePattern: pattern,
-            reGroupCount: cellGet(p.pGroups),
-            reInsts: instArr,
-            reInstCount: nInsts,
-            reClasses: clsArr,
-        })
+            let emptyCls = arrayFreeze(arrayNew(8, 0));
+            let clsArr = arrayNew(nClasses, emptyCls);
+            let c = cellNew(0);
+            while (cellGet(c) < nClasses)
+                invariant 0 <= cellGet(c) && cellGet(c) <= nClasses && arrayLen(clsArr) == nClasses
+                decreases nClasses - cellGet(c)
+            {
+                let idx = cellGet(c);
+                arraySet(clsArr, idx, vecGetOr(classes, idx, emptyCls));
+                cellSet(c, idx + 1)
+            };
+
+            Ok(MkRegex {
+                rePattern: pattern,
+                reGroupCount: cellGet(pGroups),
+                reInsts: arrayFreeze(instArr),
+                reInstCount: nInsts,
+                reClasses: arrayFreeze(clsArr),
+            })
+        }
     }
 }
 
 /// Return the original pattern string of a compiled `Regex`.
-pub def regexPattern(re: Regex): String = re.rePattern
+pub verified def regexPattern(re: Regex): String = re.rePattern
 
 /// Return the number of capturing groups `( ... )` in `re` (excluding group 0).
-pub def regexGroupCount(re: Regex): Int = re.reGroupCount
+pub verified def regexGroupCount(re: Regex): Int = re.reGroupCount
 
 // ============================================================================
 // PikeVM Execution Engine (Leftmost-First, O(M * N))
 // ============================================================================
 
-def cloneSlots(src: MutArray Int, n: Int): MutArray Int = {
-    let dst = arrayNew(n, -1);
-    let i = cellNew(0);
-    while (cellGet(i) < n) {
-        let idx = cellGet(i);
-        arraySet(dst, idx, arrayGet(src, idx));
-        cellSet(i, idx + 1)
-    };
-    dst
-}
+verified def makeSlotsLoop(rem: Int, acc: List Int): List Int
+    requires rem >= 0
+    decreases rem
+= if (rem <= 0) acc else makeSlotsLoop(rem - 1, Cons(-1, acc))
 
-def addThread(
-    re: Regex,
-    list: Vec Thread,
+verified def setSlot(slots: List Int, idx: Int, val: Int): List Int =
+    if (idx < 0) slots
+    else match slots {
+        Nil -> Nil,
+        Cons(h, t) ->
+            if (idx == 0) Cons(val, t)
+            else Cons(h, setSlot(t, idx - 1, val)),
+    }
+
+verified def getSlot(slots: List Int, idx: Int): Int =
+    if (idx < 0) -1
+    else match slots {
+        Nil -> -1,
+        Cons(h, t) -> if (idx == 0) h else getSlot(t, idx - 1),
+    }
+
+verified def addThread(
+    insts: ImmArray Inst,
+    nInsts: Int,
     gen: MutArray Int,
     curGen: Int,
     pc: Int,
-    slots: MutArray Int,
-    numSlots: Int,
+    slots: List Int,
     sp: Int,
-    inputLen: Int
-): Void =
-    if (arrayGet(gen, pc) == curGen) ()
+    inputLen: Int,
+    accRev: List Thread
+): List Thread
+    requires nInsts == immArrayLen(insts) && arrayLen(gen) == nInsts
+    ensures arrayLen(gen) == old(arrayLen(gen))
+= if (pc < 0 || pc >= nInsts) accRev
+    else if (arrayGet(gen, pc) == curGen) accRev
     else {
         arraySet(gen, pc, curGen);
-        match arrayGet(re.reInsts, pc) {
+        match immArrayGet(insts, pc) {
             IJmp(target) ->
-                addThread(re, list, gen, curGen, target, slots, numSlots, sp, inputLen),
+                addThread(insts, nInsts, gen, curGen, target, slots, sp, inputLen, accRev),
             ISplit(t1, t2) -> {
-                addThread(re, list, gen, curGen, t1, slots, numSlots, sp, inputLen);
-                addThread(re, list, gen, curGen, t2, slots, numSlots, sp, inputLen)
+                let acc1 = addThread(insts, nInsts, gen, curGen, t1, slots, sp, inputLen, accRev);
+                addThread(insts, nInsts, gen, curGen, t2, slots, sp, inputLen, acc1)
             },
-            ISave(slotIdx) -> {
-                let nextSlots = cloneSlots(slots, numSlots);
-                arraySet(nextSlots, slotIdx, sp);
-                addThread(re, list, gen, curGen, pc + 1, nextSlots, numSlots, sp, inputLen)
-            },
+            ISave(slotIdx) ->
+                addThread(insts, nInsts, gen, curGen, pc + 1, setSlot(slots, slotIdx, sp), sp, inputLen, accRev),
             IAnchorStart ->
-                if (sp == 0) addThread(re, list, gen, curGen, pc + 1, slots, numSlots, sp, inputLen) else (),
+                if (sp == 0) addThread(insts, nInsts, gen, curGen, pc + 1, slots, sp, inputLen, accRev) else accRev,
             IAnchorEnd ->
-                if (sp == inputLen) addThread(re, list, gen, curGen, pc + 1, slots, numSlots, sp, inputLen) else (),
-            _ -> vecPush(list, MkThread(pc, slots)),
+                if (sp == inputLen) addThread(insts, nInsts, gen, curGen, pc + 1, slots, sp, inputLen, accRev) else accRev,
+            _ -> Cons(MkThread(pc, slots), accRev),
         }
     }
 
-def instMatchesByte(re: Regex, inst: Inst, b: Int): Bool = match inst {
+verified def classWordsHasByte(classWords: ImmArray Int, nWords: Int, cid: Int, b0: Int): Bool
+    requires nWords == immArrayLen(classWords)
+= if (cid < 0 || cid > 1000000) false
+else {
+    let b = b0 & 255;
+    let w = b >>> 5;
+    let wordIdx = cid * 8 + w;
+    if (wordIdx < 0 || wordIdx >= nWords) false
+    else {
+        let bit = 1 << (b & 31);
+        (immArrayGet(classWords, wordIdx) & bit) != 0
+    }
+}
+
+verified def instMatchesByte(classWords: ImmArray Int, nWords: Int, inst: Inst, b: Int): Bool
+    requires nWords == immArrayLen(classWords)
+= match inst {
     IChar(c) -> c == b,
     IAny -> b != 10,
-    IClass(cid) -> classHasByte(arrayGet(re.reClasses, cid), b),
+    IClass(cid) -> classWordsHasByte(classWords, nWords, cid, b),
     _ -> false,
 }
 
-def pikeSearch(re: Regex, input: String, startPos: Int, fullMatch: Bool): Option RegexMatch = {
-    let inputLen = strLen(input);
-    let s0 = if (startPos < 0) 0 else startPos;
-    if (s0 > inputLen) None
-    else {
-        let numSlots = (re.reGroupCount + 1) * 2;
-        let clistCell: Cell (Vec Thread) = cellNew(vecNew());
-        let nlistCell: Cell (Vec Thread) = cellNew(vecNew());
-        let gen = arrayNew(re.reInstCount, 0);
-        let genCounter = cellNew(1);
+verified def markClistGen(clist: List Thread, gen: MutArray Int, nInsts: Int, gStart: Int): Void
+    requires nInsts == arrayLen(gen)
+    ensures arrayLen(gen) == old(arrayLen(gen))
+= match clist {
+    Nil -> (),
+    Cons(MkThread(epc, _), rest) -> {
+        if (0 <= epc && epc < nInsts) arraySet(gen, epc, gStart) else ();
+        markClistGen(rest, gen, nInsts, gStart)
+    },
+}
 
-        let matched = cellNew(false);
-        let bestSlots: Cell (MutArray Int) = cellNew(arrayNew(numSlots, -1));
-
-        let sp = cellNew(s0);
-        let keepGoing = cellNew(true);
-
-        while (cellGet(sp) <= inputLen && cellGet(keepGoing)) {
-            let curSp = cellGet(sp);
-            let clist = cellGet(clistCell);
-
-            // Spawn a new leftmost search thread if we haven't matched yet
-            if (!cellGet(matched) && (!fullMatch || curSp == s0)) {
-                let gStart = cellGet(genCounter);
-                cellSet(genCounter, gStart + 1);
-                let initSlots = arrayNew(numSlots, -1);
-                // Re-mark existing clist PCs so newly spawned lower-priority thread doesn't duplicate them
-                let existingLen = vecLen(clist);
-                let ei = cellNew(0);
-                while (cellGet(ei) < existingLen) {
-                    match vecGetOr(clist, cellGet(ei), MkThread(0, initSlots)) {
-                        MkThread(epc, _) -> arraySet(gen, epc, gStart),
-                    };
-                    cellSet(ei, cellGet(ei) + 1)
-                };
-                addThread(re, clist, gen, gStart, 0, initSlots, numSlots, curSp, inputLen)
-            } else ();
-
-            let nlist = cellGet(nlistCell);
-            vecClear(nlist);
-            let nextGen = cellGet(genCounter);
-            cellSet(genCounter, nextGen + 1);
-
-            let hasByte = curSp < inputLen;
-            let curByte = if (hasByte) strByteAt(input, curSp) & 255 else 0;
-            let dummySlots = cellGet(bestSlots);
-
-            let nThreads = vecLen(clist);
-            let ti = cellNew(0);
-            let stopClist = cellNew(false);
-            while (cellGet(ti) < nThreads && !cellGet(stopClist)) {
-                match vecGetOr(clist, cellGet(ti), MkThread(0, dummySlots)) {
-                    MkThread(pc, slots) -> {
-                        let inst = arrayGet(re.reInsts, pc);
-                        match inst {
-                            IMatch -> {
-                                if (!fullMatch || curSp == inputLen) {
-                                    cellSet(bestSlots, slots);
-                                    cellSet(matched, true);
-                                    // Prune all lower-priority threads at this step
-                                    cellSet(stopClist, true)
-                                } else ()
-                            },
-                            _ -> {
-                                if (hasByte && instMatchesByte(re, inst, curByte)) {
-                                    addThread(re, nlist, gen, nextGen, pc + 1, slots, numSlots, curSp + 1, inputLen)
-                                } else ()
-                            },
-                        }
+verified def stepClist(
+    insts: ImmArray Inst,
+    nInsts: Int,
+    classWords: ImmArray Int,
+    nWords: Int,
+    gen: MutArray Int,
+    nextGen: Int,
+    curSp: Int,
+    inputLen: Int,
+    hasByte: Bool,
+    curByte: Int,
+    fullMatch: Bool,
+    clist: List Thread,
+    nlistRev: List Thread,
+    matched: Bool,
+    bestSlots: List Int
+): (List Thread, Bool, List Int)
+    requires nInsts == immArrayLen(insts) && nInsts == arrayLen(gen) && nWords == immArrayLen(classWords)
+    ensures arrayLen(gen) == old(arrayLen(gen))
+= match clist {
+    Nil -> (listRev(nlistRev), matched, bestSlots),
+    Cons(MkThread(pc, slots), rest) ->
+        if (pc < 0 || pc >= nInsts) {
+            stepClist(insts, nInsts, classWords, nWords, gen, nextGen, curSp, inputLen, hasByte, curByte, fullMatch, rest, nlistRev, matched, bestSlots)
+        } else {
+            let inst = immArrayGet(insts, pc);
+            match inst {
+                IMatch ->
+                    if (!fullMatch || curSp == inputLen) {
+                        (listRev(nlistRev), true, slots)
+                    } else {
+                        stepClist(insts, nInsts, classWords, nWords, gen, nextGen, curSp, inputLen, hasByte, curByte, fullMatch, rest, nlistRev, matched, bestSlots)
                     },
-                };
-                cellSet(ti, cellGet(ti) + 1)
-            };
-
-            // Swap clist and nlist
-            cellSet(clistCell, nlist);
-            cellSet(nlistCell, clist);
-
-            if (cellGet(matched) && vecLen(nlist) == 0) {
-                cellSet(keepGoing, false)
-            } else if (fullMatch && vecLen(nlist) == 0) {
-                cellSet(keepGoing, false)
-            } else {
-                cellSet(sp, curSp + 1)
+                _ ->
+                    if (hasByte && instMatchesByte(classWords, nWords, inst, curByte)) {
+                        let nextRev = addThread(insts, nInsts, gen, nextGen, pc + 1, slots, curSp + 1, inputLen, nlistRev);
+                        stepClist(insts, nInsts, classWords, nWords, gen, nextGen, curSp, inputLen, hasByte, curByte, fullMatch, rest, nextRev, matched, bestSlots)
+                    } else {
+                        stepClist(insts, nInsts, classWords, nWords, gen, nextGen, curSp, inputLen, hasByte, curByte, fullMatch, rest, nlistRev, matched, bestSlots)
+                    },
             }
-        };
+        },
+}
 
-        if (!cellGet(matched)) None
-        else {
-            let slots = cellGet(bestSlots);
-            let mStart = arrayGet(slots, 0);
-            let mEnd = arrayGet(slots, 1);
-            let mText = strSlice(input, mStart, mEnd);
-            let groupsRev: Cell (List (Option String)) = cellNew(Nil);
-            let g = cellNew(1);
-            while (cellGet(g) <= re.reGroupCount) {
-                let gi = cellGet(g);
-                let gs = arrayGet(slots, gi * 2);
-                let ge = arrayGet(slots, gi * 2 + 1);
-                let gOpt = if (gs >= 0 && ge >= gs) Some(strSlice(input, gs, ge)) else None;
-                cellSet(groupsRev, Cons(gOpt, cellGet(groupsRev)));
-                cellSet(g, gi + 1)
-            };
-            Some(MkRegexMatch {
-                matchStart: mStart,
-                matchEnd: mEnd,
-                matchText: mText,
-                matchGroups: listRev(cellGet(groupsRev)),
-            })
-        }
+verified def pikeLoop(
+    insts: ImmArray Inst,
+    nInsts: Int,
+    classWords: ImmArray Int,
+    nWords: Int,
+    gen: MutArray Int,
+    input: String,
+    inputLen: Int,
+    s0: Int,
+    numSlots: Int,
+    fullMatch: Bool,
+    curSp: Int,
+    genCounter: Int,
+    clist: List Thread,
+    matched: Bool,
+    bestSlots: List Int
+): (Bool, List Int)
+    requires nInsts == immArrayLen(insts) && nInsts == arrayLen(gen) && nWords == immArrayLen(classWords) && inputLen == strLen(input) && 0 <= s0 && s0 <= curSp && numSlots >= 0
+= if (curSp > inputLen) {
+    (matched, bestSlots)
+} else {
+    let (clist2, gen1) =
+        if (!matched && (!fullMatch || curSp == s0)) {
+            let gStart = genCounter;
+            let initSlots = makeSlotsLoop(numSlots, Nil);
+            markClistGen(clist, gen, nInsts, gStart);
+            let addedRev = addThread(insts, nInsts, gen, gStart, 0, initSlots, curSp, inputLen, listRev(clist));
+            (listRev(addedRev), gStart + 1)
+        } else {
+            (clist, genCounter)
+        };
+    let nextGen = gen1;
+    let gen2 = nextGen + 1;
+    let hasByte = curSp < inputLen;
+    let curByte = if (hasByte) strByteAt(input, curSp) & 255 else 0;
+    let (nlist, matched2, bestSlots2) = stepClist(
+        insts, nInsts, classWords, nWords, gen, nextGen, curSp, inputLen, hasByte, curByte, fullMatch, clist2, Nil, matched, bestSlots
+    );
+    let isEmptyNext = match nlist { Nil -> true, _ -> false };
+    if ((matched2 && isEmptyNext) || (fullMatch && isEmptyNext)) {
+        (matched2, bestSlots2)
+    } else if (curSp >= inputLen) {
+        (matched2, bestSlots2)
+    } else {
+        pikeLoop(insts, nInsts, classWords, nWords, gen, input, inputLen, s0, numSlots, fullMatch, curSp + 1, gen2, nlist, matched2, bestSlots2)
     }
 }
+
+verified def extractGroups(
+    input: String,
+    inputLen: Int,
+    groupCount: Int,
+    slots: List Int,
+    gi: Int,
+    accRev: List (Option String)
+): List (Option String)
+    requires inputLen == strLen(input) && gi >= 1
+= if (gi > groupCount) {
+    listRev(accRev)
+} else {
+    let gOpt =
+        if (gi <= 1000000) {
+            let gs = getSlot(slots, gi * 2);
+            let ge = getSlot(slots, gi * 2 + 1);
+            if (gs >= 0 && ge >= gs && ge <= inputLen) Some(strSlice(input, gs, ge)) else None
+        } else None;
+    if (gi >= 2147483647) listRev(Cons(gOpt, accRev))
+    else extractGroups(input, inputLen, groupCount, slots, gi + 1, Cons(gOpt, accRev))
+}
+
+verified def extractMatchBounds(inputLen: Int, s0: Int, mStart: Int, mEnd: Int): Option (Int, Int)
+    requires 0 <= s0 && s0 <= inputLen
+    ensures r -> match r {
+        Some((s, e)) -> 0 <= s && s <= e && e <= inputLen,
+        None -> true,
+    }
+= if (mStart < s0 || mStart > mEnd || mEnd > inputLen) None
+    else Some((mStart, mEnd))
+
+verified def extractMatch(
+    input: String,
+    inputLen: Int,
+    s0: Int,
+    groupCount: Int,
+    slots: List Int
+): Option RegexMatch
+    requires inputLen == strLen(input) && 0 <= s0 && s0 <= inputLen
+= match extractMatchBounds(inputLen, s0, getSlot(slots, 0), getSlot(slots, 1)) {
+    None -> None,
+    Some((mStart, mEnd)) -> {
+        let mText = strSlice(input, mStart, mEnd);
+        let groups = extractGroups(input, inputLen, groupCount, slots, 1, Nil);
+        Some(MkRegexMatch {
+            matchStart: mStart,
+            matchEnd: mEnd,
+            matchText: mText,
+            matchGroups: groups,
+        })
+    },
+}
+
+verified def readClassWord(cls: ImmArray Int, w: Int): Int =
+    if (0 <= w && w < immArrayLen(cls)) immArrayGet(cls, w) else 0
+
+verified def flattenClasses(classes: ImmArray (ImmArray Int)): ImmArray Int = {
+    let nClasses = immArrayLen(classes);
+    let nCls = if (nClasses > 0 && nClasses <= 1000000) nClasses else 0;
+    let nWords = nCls * 8;
+    let cwMut = arrayNew(nWords, 0);
+    let ci = cellNew(0);
+    while (cellGet(ci) < nCls)
+        invariant 0 <= cellGet(ci) && cellGet(ci) <= nCls && arrayLen(cwMut) == nWords
+        decreases nCls - cellGet(ci)
+    {
+        let c = cellGet(ci);
+        let wi = cellNew(0);
+        while (cellGet(wi) < 8)
+            invariant 0 <= cellGet(wi) && cellGet(wi) <= 8 && arrayLen(cwMut) == nWords
+            decreases 8 - cellGet(wi)
+        {
+            let w = cellGet(wi);
+            let word = readClassWord(immArrayGet(classes, c), w);
+            arraySet(cwMut, c * 8 + w, word);
+            cellSet(wi, w + 1)
+        };
+        cellSet(ci, c + 1)
+    };
+    arrayFreeze(cwMut)
+}
+
+verified def pikeSearchWithFlat(
+    insts: ImmArray Inst,
+    classWords: ImmArray Int,
+    groupCount: Int,
+    input: String,
+    startPos: Int,
+    fullMatch: Bool
+): Option RegexMatch = {
+    let inputLen = strLen(input);
+    let s0 = if (startPos < 0) 0 else startPos;
+    let nInsts = immArrayLen(insts);
+    if (s0 > inputLen || nInsts <= 0 || groupCount < 0 || groupCount > 1000000) None
+    else {
+        let numSlots = (groupCount + 1) * 2;
+        let gen = arrayNew(nInsts, 0);
+        let (ok, slots) = pikeLoop(insts, nInsts, classWords, immArrayLen(classWords), gen, input, inputLen, s0, numSlots, fullMatch, s0, 1, Nil, false, Nil);
+        if (!ok) None
+        else extractMatch(input, inputLen, s0, groupCount, slots)
+    }
+}
+
+verified def pikeSearch(re: Regex, input: String, startPos: Int, fullMatch: Bool): Option RegexMatch =
+    pikeSearchWithFlat(re.reInsts, flattenClasses(re.reClasses), re.reGroupCount, input, startPos, fullMatch)
 
 // ============================================================================
 // Public Matching, Extraction, Replacement & Splitting APIs
 // ============================================================================
 
 /// Return `true` if `re` matches anywhere in `input`.
-pub def isMatch(re: Regex, input: String): Bool = match pikeSearch(re, input, 0, false) {
+pub verified def isMatch(re: Regex, input: String): Bool = match pikeSearch(re, input, 0, false) {
     Some(_) -> true,
     None -> false,
 }
 
 /// Return `true` if `re` matches the entirety of `input` from byte `0` to `strLen(input)`.
-pub def isFullMatch(re: Regex, input: String): Bool = match pikeSearch(re, input, 0, true) {
+pub verified def isFullMatch(re: Regex, input: String): Bool = match pikeSearch(re, input, 0, true) {
     Some(_) -> true,
     None -> false,
 }
 
 /// Find the leftmost-first match of `re` in `input` starting at byte offset `startPos`.
-pub def findFrom(re: Regex, input: String, startPos: Int): Option RegexMatch =
+pub verified def findFrom(re: Regex, input: String, startPos: Int): Option RegexMatch =
     pikeSearch(re, input, startPos, false)
 
 /// Find the leftmost-first match of `re` in `input`.
-pub def find(re: Regex, input: String): Option RegexMatch =
+pub verified def find(re: Regex, input: String): Option RegexMatch =
     pikeSearch(re, input, 0, false)
 
 /// Extract capture group `index` (`0` = full match, `1..N` = parenthesized groups).
-pub def matchGroup(m: RegexMatch, index: Int): Option String =
+pub verified def matchGroup(m: RegexMatch, index: Int): Option String =
     if (index == 0) Some(m.matchText)
     else if (index < 0) None
     else {
@@ -757,7 +987,9 @@ pub def matchGroup(m: RegexMatch, index: Int): Option String =
         cellGet(out)
     }
 
-def utf8CharWidth(b0: Int): Int = {
+verified def utf8CharWidth(b0: Int): Int
+    ensures r -> 1 <= r && r <= 4
+= {
     let b = b0 & 255;
     if (b < 128) 1
     else if ((b & 224) == 192) 2
@@ -766,112 +998,149 @@ def utf8CharWidth(b0: Int): Int = {
     else 1
 }
 
-/// Find all non-overlapping matches of `re` in `input`, left-to-right.
-pub def findAll(re: Regex, input: String): List RegexMatch = {
-    let n = strLen(input);
-    let pos = cellNew(0);
-    let accRev: Cell (List RegexMatch) = cellNew(Nil);
-    let keepGoing = cellNew(true);
-    while (cellGet(keepGoing) && cellGet(pos) <= n) {
-        match pikeSearch(re, input, cellGet(pos), false) {
-            None -> cellSet(keepGoing, false),
-            Some(m) -> {
-                cellSet(accRev, Cons(m, cellGet(accRev)));
-                if (m.matchEnd > m.matchStart) {
-                    cellSet(pos, m.matchEnd)
-                } else if (m.matchEnd < n) {
-                    // Advance by full UTF-8 codepoint width to avoid landing inside a multi-byte sequence
-                    let step = utf8CharWidth(strByteAt(input, m.matchEnd));
-                    let nextPos = m.matchEnd + step;
-                    cellSet(pos, if (nextPos > n) n else nextPos)
-                } else {
-                    cellSet(pos, n + 1)
-                }
-            },
+verified def nextStepPos(input: String, n: Int, mStart: Int, mEnd: Int): Int
+    requires n == strLen(input) && 0 <= mStart && mStart <= mEnd && mEnd <= n
+    ensures r -> mEnd <= r && r <= n
+= if (mEnd > mStart) mEnd
+    else if (mEnd < n) {
+        let step = utf8CharWidth(strByteAt(input, mEnd));
+        if (step < 1 || step > 4) n
+        else if (mEnd > n - step) n
+        else mEnd + step
+    } else {
+        n
+    }
+
+verified def findAllLoop(re: Regex, input: String, n: Int, pos: Int, accRev: List RegexMatch): List RegexMatch
+    requires n == strLen(input) && 0 <= pos && pos <= n
+= match pikeSearch(re, input, pos, false) {
+    None -> listRev(accRev),
+    Some(m) -> {
+        let nextAcc = Cons(m, accRev);
+        if (0 <= m.matchStart && m.matchStart <= m.matchEnd && m.matchEnd <= n) {
+            if (m.matchEnd == n && m.matchStart == m.matchEnd) {
+                listRev(nextAcc)
+            } else {
+                let nextPos = nextStepPos(input, n, m.matchStart, m.matchEnd);
+                findAllLoop(re, input, n, nextPos, nextAcc)
+            }
+        } else {
+            listRev(nextAcc)
         }
-    };
-    listRev(cellGet(accRev))
+    },
 }
 
-def pushExpandedReplacement(out: StringBuf, replacement: String, m: RegexMatch): Void = {
-    let rlen = strLen(replacement);
-    let i = cellNew(0);
-    while (cellGet(i) < rlen) {
-        let idx = cellGet(i);
+/// Find all non-overlapping matches of `re` in `input`, left-to-right.
+pub verified def findAll(re: Regex, input: String): List RegexMatch =
+    findAllLoop(re, input, strLen(input), 0, Nil)
+
+verified def pushExpandedReplacementLoop(out: StringBuf, replacement: String, rlen: Int, idx: Int, m: RegexMatch): Void
+    requires 0 <= idx && idx <= rlen && rlen == strLen(replacement)
+    decreases rlen - idx
+= if (idx >= rlen) ()
+    else {
         let b = strByteAt(replacement, idx);
-        if (b == 36 && idx + 1 < rlen) {
+        if (b == 36 && idx < rlen - 1) {
             let nxt = strByteAt(replacement, idx + 1);
             if (nxt == 36) {
                 bufPushByte(out, 36);
-                cellSet(i, idx + 2)
+                pushExpandedReplacementLoop(out, replacement, rlen, idx + 2, m)
             } else if (isDigitByte(nxt)) {
                 let gidx = nxt - 48;
                 match matchGroup(m, gidx) {
                     Some(gs) -> bufPushStr(out, gs),
                     None -> (),
                 };
-                cellSet(i, idx + 2)
+                pushExpandedReplacementLoop(out, replacement, rlen, idx + 2, m)
             } else {
                 bufPushByte(out, b);
-                cellSet(i, idx + 1)
+                pushExpandedReplacementLoop(out, replacement, rlen, idx + 1, m)
             }
         } else {
             bufPushByte(out, b);
-            cellSet(i, idx + 1)
+            pushExpandedReplacementLoop(out, replacement, rlen, idx + 1, m)
         }
     }
-}
+
+verified def pushExpandedReplacement(out: StringBuf, replacement: String, m: RegexMatch): Void =
+    pushExpandedReplacementLoop(out, replacement, strLen(replacement), 0, m)
 
 /// Replace the first match of `re` in `input` with `replacement` (supports `$0`..`$9` and `$$`).
-pub def replace(re: Regex, input: String, replacement: String): String =
+pub verified def replace(re: Regex, input: String, replacement: String): String =
     match find(re, input) {
         None -> input,
         Some(m) -> {
-            let out = bufNew();
-            bufPushStr(out, strSlice(input, 0, m.matchStart));
-            pushExpandedReplacement(out, replacement, m);
-            bufPushStr(out, strSlice(input, m.matchEnd, strLen(input)));
-            bufToString(out)
+            let n = strLen(input);
+            if (0 <= m.matchStart && m.matchStart <= m.matchEnd && m.matchEnd <= n) {
+                let out = bufNew();
+                bufPushStr(out, strSlice(input, 0, m.matchStart));
+                pushExpandedReplacement(out, replacement, m);
+                bufPushStr(out, strSlice(input, m.matchEnd, n));
+                bufToString(out)
+            } else input
         },
     }
 
+verified def replaceAllLoop(
+    re: Regex,
+    input: String,
+    n: Int,
+    pos: Int,
+    lastEnd: Int,
+    replacement: String,
+    out: StringBuf
+): String
+    requires n == strLen(input) && 0 <= lastEnd && lastEnd <= pos && pos <= n
+= match pikeSearch(re, input, pos, false) {
+    None -> {
+        bufPushStr(out, strSlice(input, lastEnd, n));
+        bufToString(out)
+    },
+    Some(m) ->
+        if (lastEnd <= m.matchStart && m.matchStart <= m.matchEnd && m.matchEnd <= n) {
+            bufPushStr(out, strSlice(input, lastEnd, m.matchStart));
+            pushExpandedReplacement(out, replacement, m);
+            if (m.matchEnd == n && m.matchStart == m.matchEnd) {
+                bufToString(out)
+            } else {
+                let nextPos = nextStepPos(input, n, m.matchStart, m.matchEnd);
+                replaceAllLoop(re, input, n, nextPos, m.matchEnd, replacement, out)
+            }
+        } else {
+            bufPushStr(out, strSlice(input, lastEnd, n));
+            bufToString(out)
+        },
+}
+
 /// Replace all non-overlapping matches of `re` in `input` with `replacement` (supports `$0`..`$9` and `$$`).
-pub def replaceAll(re: Regex, input: String, replacement: String): String = {
-    let matches = findAll(re, input);
-    let out = bufNew();
-    let lastEnd = cellNew(0);
-    let cur = cellNew(matches);
-    while (match cellGet(cur) { Nil -> false, _ -> true }) {
-        match cellGet(cur) {
-            Cons(m, rest) -> {
-                bufPushStr(out, strSlice(input, cellGet(lastEnd), m.matchStart));
-                pushExpandedReplacement(out, replacement, m);
-                cellSet(lastEnd, m.matchEnd);
-                cellSet(cur, rest)
-            },
-            Nil -> (),
-        }
-    };
-    bufPushStr(out, strSlice(input, cellGet(lastEnd), strLen(input)));
-    bufToString(out)
+pub verified def replaceAll(re: Regex, input: String, replacement: String): String =
+    replaceAllLoop(re, input, strLen(input), 0, 0, replacement, bufNew())
+
+verified def splitLoop(
+    re: Regex,
+    input: String,
+    n: Int,
+    pos: Int,
+    lastEnd: Int,
+    partsRev: List String
+): List String
+    requires n == strLen(input) && 0 <= lastEnd && lastEnd <= pos && pos <= n
+= match pikeSearch(re, input, pos, false) {
+    None -> listRev(Cons(strSlice(input, lastEnd, n), partsRev)),
+    Some(m) ->
+        if (lastEnd <= m.matchStart && m.matchStart <= m.matchEnd && m.matchEnd <= n) {
+            let parts1 = Cons(strSlice(input, lastEnd, m.matchStart), partsRev);
+            if (m.matchEnd == n && m.matchStart == m.matchEnd) {
+                listRev(Cons("", parts1))
+            } else {
+                let nextPos = nextStepPos(input, n, m.matchStart, m.matchEnd);
+                splitLoop(re, input, n, nextPos, m.matchEnd, parts1)
+            }
+        } else {
+            listRev(Cons(strSlice(input, lastEnd, n), partsRev))
+        },
 }
 
 /// Split `input` by all non-overlapping matches of `re`.
-pub def split(re: Regex, input: String): List String = {
-    let matches = findAll(re, input);
-    let partsRev: Cell (List String) = cellNew(Nil);
-    let lastEnd = cellNew(0);
-    let cur = cellNew(matches);
-    while (match cellGet(cur) { Nil -> false, _ -> true }) {
-        match cellGet(cur) {
-            Cons(m, rest) -> {
-                cellSet(partsRev, Cons(strSlice(input, cellGet(lastEnd), m.matchStart), cellGet(partsRev)));
-                cellSet(lastEnd, m.matchEnd);
-                cellSet(cur, rest)
-            },
-            Nil -> (),
-        }
-    };
-    cellSet(partsRev, Cons(strSlice(input, cellGet(lastEnd), strLen(input)), cellGet(partsRev)));
-    listRev(cellGet(partsRev))
-}
+pub verified def split(re: Regex, input: String): List String =
+    splitLoop(re, input, strLen(input), 0, 0, Nil)

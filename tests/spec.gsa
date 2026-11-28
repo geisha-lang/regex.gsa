@@ -126,5 +126,61 @@ def main(): Void = {
     assertTrue("err_bad_range", match compile("[z-a]") { Ok(_) -> false, Err(_) -> true });
     assertTrue("err_bad_brace", match compile("a{5,2}") { Ok(_) -> false, Err(_) -> true });
 
+    // 9. Verified contract & boundary regressions
+    assertTrue("err_brace_too_large", match compile("a{1001}") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_trailing_backslash", match compile("\\") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_unmatched_rparen", match compile("abc)") { Ok(_) -> false, Err(_) -> true });
+    match compile("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)") {
+        Ok(r) -> assertTrue("ten_groups_count", regexGroupCount(r) == 10),
+        Err(e) -> assertTrue(e, false)
+    };
+
+    match compile("a{0}") {
+        Ok(r) -> assertTrue("brace_zero_empty", isMatch(r, "")),
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("(?:ab)+") {
+        Ok(r) -> {
+            assertEq("noncap_text", "abab", match find(r, "abab") { Some(m) -> m.matchText, None -> "" });
+            assertTrue("noncap_no_group", match find(r, "abab") {
+                Some(m) -> match matchGroup(m, 1) { None -> true, Some(_) -> false },
+                None -> false
+            })
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("[0-9]+") {
+        Ok(r) -> {
+            assertTrue("findFrom_neg", match findFrom(r, "a12b", -5) { Some(m) -> m.matchText == "12", None -> false });
+            assertTrue("findFrom_oob", match findFrom(r, "a12b", 99) { None -> true, Some(_) -> false });
+            assertTrue("findAll_from_empty_input", listLen(findAll(r, "")) == 0)
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("a*") {
+        Ok(r) -> {
+            assertTrue("empty_match_bounds", match find(r, "bbb") {
+                Some(m) -> m.matchStart == 0 && m.matchEnd == 0 && m.matchText == "",
+                None -> false
+            });
+            assertEq("empty_replaceAll", "xxbx", replaceAll(r, "ab", "x"));
+            assertEq("empty_split_join", "||b|", strJoin(split(r, "ab"), "|"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("(a)") {
+        Ok(r) -> {
+            assertEq("missing_group_repl", "/a/a/$", replace(r, "a", "$9/$1/$0/$"));
+            match find(r, "a") {
+                Some(m) -> {
+                    assertTrue("group_neg", match matchGroup(m, -1) { None -> true, Some(_) -> false });
+                    assertTrue("group_oob", match matchGroup(m, 99) { None -> true, Some(_) -> false })
+                },
+                None -> assertTrue("find a", false)
+            }
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+
     printLn("regex: all tests passed")
 }
