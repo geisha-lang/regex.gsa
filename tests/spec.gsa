@@ -208,6 +208,37 @@ def main(): Void = {
         },
         Err(e) -> assertTrue(e, false)
     };
+    let seqBuf = bufNew();
+    let seqI = cellNew(0);
+    while (cellGet(seqI) < 3000) {
+        bufPushByte(seqBuf, 97);
+        cellSet(seqI, cellGet(seqI) + 1)
+    };
+    let longSeq = bufToString(seqBuf);
+    match compile(longSeq) {
+        Ok(r) -> {
+            assertTrue("long_flat_seq_match", isFullMatch(r, longSeq));
+            assertTrue("long_flat_seq_nomatch", !isFullMatch(r, longSeq + "a"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    let altBuf = bufNew();
+    let altI = cellNew(0);
+    while (cellGet(altI) < 2000) {
+        bufPushByte(altBuf, 120);
+        bufPushByte(altBuf, 124);
+        cellSet(altI, cellGet(altI) + 1)
+    };
+    bufPushByte(altBuf, 122);
+    let longAlt = bufToString(altBuf);
+    match compile(longAlt) {
+        Ok(r) -> {
+            assertTrue("long_flat_alt_match_first", isFullMatch(r, "x"));
+            assertTrue("long_flat_alt_match_last", isFullMatch(r, "z"));
+            assertTrue("long_flat_alt_nomatch", !isFullMatch(r, "y"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
 
     printLn("regex: all tests passed")
 }

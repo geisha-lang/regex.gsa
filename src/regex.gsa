@@ -460,49 +460,64 @@ verified def parseSeq(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int):
     requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
     ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
 = {
-    let c = pPeek(src, len, cellGet(pPos));
-    if (c < 0 || c == 124 || c == 41) {
-        Ok(REmpty)
-    } else {
-        let rPart = parseQuant(src, len, pPos, pGroups);
-        if (match rPart { Err(_) -> true, Ok(_) -> false }) rPart
-        else {
-            let part = match rPart { Ok(p) -> p, Err(_) -> REmpty };
-            let nextC = pPeek(src, len, cellGet(pPos));
-            if (nextC < 0 || nextC == 124 || nextC == 41) {
-                Ok(part)
+    let acc = cellNew(REmpty);
+    let first = cellNew(true);
+    let go = cellNew(true);
+    let err: Cell (Option String) = cellNew(None);
+
+    let initialGroups = cellGet(pGroups);
+    while (cellGet(go))
+        invariant 0 <= cellGet(pPos) && cellGet(pPos) <= len && initialGroups <= cellGet(pGroups) && cellGet(pGroups) <= 1000000 && initialGroups >= 0
+    {
+        let c = pPeek(src, len, cellGet(pPos));
+
+        if (c < 0 || c == 124 || c == 41) cellSet(go, false) else {
+            let parsed = parseQuant(src, len, pPos, pGroups);
+            if (match parsed { Err(_) -> true, Ok(_) -> false }) {
+                let msg = match parsed { Err(e) -> e, Ok(_) -> "" };
+                cellSet(err, Some(msg));
+                cellSet(go, false)
             } else {
-                let rRest = parseSeq(src, len, pPos, pGroups);
-                if (match rRest { Err(_) -> true, Ok(_) -> false }) rRest
-                else {
-                    let rest = match rRest { Ok(q) -> q, Err(_) -> REmpty };
-                    Ok(RSeq(part, rest))
-                }
+                let part = match parsed { Ok(v) -> v, Err(_) -> REmpty };
+                let node = if (cellGet(first)) part else RSeq(cellGet(acc), part);
+                cellSet(acc, node);
+                cellSet(first, false)
             }
         }
-    }
+    };
+    match cellGet(err) { None -> Ok(cellGet(acc)), Some(e) -> Err(e) }
 }
 
 verified def parseAlt(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
     requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
     ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
 = {
-    let rLhs = parseSeq(src, len, pPos, pGroups);
-    if (match rLhs { Err(_) -> true, Ok(_) -> false }) rLhs
-    else {
-        let lhs = match rLhs { Ok(a) -> a, Err(_) -> REmpty };
-        if (pPeek(src, len, cellGet(pPos)) == 124) {
-            let _ = pNext(src, len, pPos);
-            let rRhs = parseAlt(src, len, pPos, pGroups);
-            if (match rRhs { Err(_) -> true, Ok(_) -> false }) rRhs
-            else {
-                let rhs = match rRhs { Ok(b) -> b, Err(_) -> REmpty };
-                Ok(RAlt(lhs, rhs))
+    let initialGroups = cellGet(pGroups);
+    let first = cellNew(true);
+    let acc = cellNew(REmpty);
+    let go = cellNew(true);
+    let err: Cell (Option String) = cellNew(None);
+    while (cellGet(go))
+        invariant 0 <= cellGet(pPos) && cellGet(pPos) <= len && initialGroups <= cellGet(pGroups) && cellGet(pGroups) <= 1000000 && initialGroups >= 0
+    {
+        let c = pPeek(src, len, cellGet(pPos));
+
+        if (!cellGet(first) && c != 124) cellSet(go, false) else {
+            if (!cellGet(first)) { let _ = pNext(src, len, pPos); () } else ();
+            let parsed = parseSeq(src, len, pPos, pGroups);
+            if (match parsed { Err(_) -> true, Ok(_) -> false }) {
+                let msg = match parsed { Err(e) -> e, Ok(_) -> "" };
+                cellSet(err, Some(msg));
+                cellSet(go, false)
+            } else {
+                let part = match parsed { Ok(v) -> v, Err(_) -> REmpty };
+                let node = if (cellGet(first)) part else RAlt(cellGet(acc), part);
+                cellSet(acc, node);
+                cellSet(first, false)
             }
-        } else {
-            Ok(lhs)
         }
-    }
+    };
+    match cellGet(err) { None -> Ok(cellGet(acc)), Some(e) -> Err(e) }
 }
 
 // ============================================================================
@@ -515,73 +530,101 @@ verified def emitInst(insts: Vec Inst, inst: Inst): Int = {
     pc
 }
 
-verified def emitRepeatMin(body: RegexAst, rem: Int, insts: Vec Inst, classes: Vec (MutArray Int)): Void =
-    if (rem <= 0) ()
-    else {
-        compileNode(body, insts, classes);
-        emitRepeatMin(body, rem - 1, insts, classes)
-    }
+data CompileTask {
+    CTNode(RegexAst),
+    CTEmitInst(Inst),
+    CTAltMid(Int, Int, RegexAst),
+    CTAltEnd(Int, Int, Int, Int),
+    CTStarStart(RegexAst, Bool),
+    CTStarEnd(Int, Int, Bool),
+    CTOptEnd(Int, Int, Bool),
+    CTRepeatMin(RegexAst, Int),
+    CTRepeatExtra(RegexAst, Int, Bool),
+}
 
-verified def emitRepeatExtra(body: RegexAst, rem: Int, repGreedy: Bool, insts: Vec Inst, classes: Vec (MutArray Int)): Void =
-    if (rem <= 0) ()
-    else {
-        let splitPc = emitInst(insts, ISplit(0, 0));
-        let bodyStart = vecLen(insts);
-        compileNode(body, insts, classes);
-        let after = vecLen(insts);
-        if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
-        else vecSet(insts, splitPc, ISplit(after, bodyStart));
-        emitRepeatExtra(body, rem - 1, repGreedy, insts, classes)
-    }
-
-verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Void = match ast {
-    REmpty -> (),
-    RLit(b) -> { let _ = emitInst(insts, IChar(b)); () },
-    RAny -> { let _ = emitInst(insts, IAny); () },
-    RClass(bm) -> {
-        let cid = vecLen(classes);
-        vecPush(classes, bm);
-        let _ = emitInst(insts, IClass(cid));
-        ()
-    },
-    RAnchorStart -> { let _ = emitInst(insts, IAnchorStart); () },
-    RAnchorEnd -> { let _ = emitInst(insts, IAnchorEnd); () },
-    RSeq(a, b) -> {
-        compileNode(a, insts, classes);
-        compileNode(b, insts, classes)
-    },
-    RAlt(a, b) -> {
-        let splitPc = emitInst(insts, ISplit(0, 0));
-        let leftStart = vecLen(insts);
-        compileNode(a, insts, classes);
-        let jmpPc = emitInst(insts, IJmp(0));
-        let rightStart = vecLen(insts);
-        compileNode(b, insts, classes);
-        let after = vecLen(insts);
-        vecSet(insts, splitPc, ISplit(leftStart, rightStart));
-        vecSet(insts, jmpPc, IJmp(after))
-    },
-    RGroup(idx, inner) -> {
-        let _ = emitInst(insts, ISave(idx * 2));
-        compileNode(inner, insts, classes);
-        let _ = emitInst(insts, ISave(idx * 2 + 1));
-        ()
-    },
-    RRepeat { repBody, repMin, repMax, repGreedy } -> {
-        emitRepeatMin(repBody, repMin, insts, classes);
-        match repMax {
-            None -> {
-                let splitPc = emitInst(insts, ISplit(0, 0));
-                let bodyStart = vecLen(insts);
-                compileNode(repBody, insts, classes);
-                let _ = emitInst(insts, IJmp(splitPc));
-                let after = vecLen(insts);
-                if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
-                else vecSet(insts, splitPc, ISplit(after, bodyStart))
+verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Void = {
+    let stack: Cell (List CompileTask) = cellNew([CTNode(ast)]);
+    while (match cellGet(stack) { Nil -> false, Cons(_, _) -> true }) {
+        match cellGet(stack) {
+            Nil -> (),
+            Cons(task, rest) -> {
+                cellSet(stack, rest);
+                match task {
+                    CTEmitInst(inst) -> {
+                        let _ = emitInst(insts, inst);
+                        ()
+                    },
+                    CTAltMid(splitPc, leftStart, rhs) -> {
+                        let jmpPc = emitInst(insts, IJmp(0));
+                        let rightStart = vecLen(insts);
+                        cellSet(stack, Cons(CTNode(rhs), Cons(CTAltEnd(splitPc, leftStart, jmpPc, rightStart), cellGet(stack))))
+                    },
+                    CTAltEnd(splitPc, leftStart, jmpPc, rightStart) -> {
+                        let after = vecLen(insts);
+                        vecSet(insts, splitPc, ISplit(leftStart, rightStart));
+                        vecSet(insts, jmpPc, IJmp(after))
+                    },
+                    CTStarStart(body, repGreedy) -> {
+                        let splitPc = emitInst(insts, ISplit(0, 0));
+                        let bodyStart = vecLen(insts);
+                        cellSet(stack, Cons(CTNode(body), Cons(CTStarEnd(splitPc, bodyStart, repGreedy), cellGet(stack))))
+                    },
+                    CTStarEnd(splitPc, bodyStart, repGreedy) -> {
+                        let _ = emitInst(insts, IJmp(splitPc));
+                        let after = vecLen(insts);
+                        if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
+                        else vecSet(insts, splitPc, ISplit(after, bodyStart))
+                    },
+                    CTOptEnd(splitPc, bodyStart, repGreedy) -> {
+                        let after = vecLen(insts);
+                        if (repGreedy) vecSet(insts, splitPc, ISplit(bodyStart, after))
+                        else vecSet(insts, splitPc, ISplit(after, bodyStart))
+                    },
+                    CTRepeatMin(body, rem) ->
+                        if (rem > 0) {
+                            cellSet(stack, Cons(CTNode(body), Cons(CTRepeatMin(body, rem - 1), cellGet(stack))))
+                        } else (),
+                    CTRepeatExtra(body, rem, repGreedy) ->
+                        if (rem > 0) {
+                            let splitPc = emitInst(insts, ISplit(0, 0));
+                            let bodyStart = vecLen(insts);
+                            cellSet(stack, Cons(CTNode(body), Cons(CTOptEnd(splitPc, bodyStart, repGreedy), Cons(CTRepeatExtra(body, rem - 1, repGreedy), cellGet(stack)))))
+                        } else (),
+                    CTNode(node) -> match node {
+                        REmpty -> (),
+                        RLit(b) -> { let _ = emitInst(insts, IChar(b)); () },
+                        RAny -> { let _ = emitInst(insts, IAny); () },
+                        RClass(bm) -> {
+                            let cid = vecLen(classes);
+                            vecPush(classes, bm);
+                            let _ = emitInst(insts, IClass(cid));
+                            ()
+                        },
+                        RAnchorStart -> { let _ = emitInst(insts, IAnchorStart); () },
+                        RAnchorEnd -> { let _ = emitInst(insts, IAnchorEnd); () },
+                        RSeq(a, b) ->
+                            cellSet(stack, Cons(CTNode(a), Cons(CTNode(b), cellGet(stack)))),
+                        RAlt(a, b) -> {
+                            let splitPc = emitInst(insts, ISplit(0, 0));
+                            let leftStart = vecLen(insts);
+                            cellSet(stack, Cons(CTNode(a), Cons(CTAltMid(splitPc, leftStart, b), cellGet(stack))))
+                        },
+                        RGroup(idx, inner) -> {
+                            let _ = emitInst(insts, ISave(idx * 2));
+                            cellSet(stack, Cons(CTNode(inner), Cons(CTEmitInst(ISave(idx * 2 + 1)), cellGet(stack))))
+                        },
+                        RRepeat { repBody, repMin, repMax, repGreedy } -> {
+                            let tailTask = match repMax {
+                                None -> CTStarStart(repBody, repGreedy),
+                                Some(hi) -> CTRepeatExtra(repBody, hi - repMin, repGreedy),
+                            };
+                            cellSet(stack, Cons(CTRepeatMin(repBody, repMin), Cons(tailTask, cellGet(stack))))
+                        },
+                    },
+                }
             },
-            Some(hi) -> emitRepeatExtra(repBody, hi - repMin, repGreedy, insts, classes),
         }
-    },
+    }
 }
 
 /// Compile a regular expression pattern into a reusable `Regex`.
