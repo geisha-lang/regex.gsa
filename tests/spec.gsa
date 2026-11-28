@@ -1,5 +1,5 @@
 use regex.{
-    Regex, RegexMatch,
+    Regex, MkRegex, RegexMatch,
     compile, regexPattern, regexGroupCount,
     isMatch, isFullMatch, find, findFrom, findAll, matchGroup,
     replace, replaceAll, split
@@ -178,6 +178,22 @@ def main(): Void = {
                 },
                 None -> assertTrue("find a", false)
             }
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("[a-z]") {
+        Ok(r) -> {
+            assertTrue("reClasses_mutarray_compat", arrayLen(r.reClasses) == 1 && arrayLen(r.reInsts) == r.reInstCount);
+            let bigClasses = arrayNew(1000001, arrayGet(r.reClasses, 0));
+            let bigRe = MkRegex {
+                rePattern: r.rePattern,
+                reGroupCount: r.reGroupCount,
+                reInsts: r.reInsts,
+                reInstCount: r.reInstCount,
+                reClasses: bigClasses,
+            };
+            assertTrue("reClasses_over_1m_match", isMatch(bigRe, "b"));
+            assertTrue("reClasses_over_1m_nomatch", !isMatch(bigRe, "1"))
         },
         Err(e) -> assertTrue(e, false)
     };
