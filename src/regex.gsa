@@ -42,7 +42,7 @@ data RegexAst {
     REmpty,
     RLit(Int),
     RAny,
-    RClass(ImmArray Int),
+    RClass(MutArray Int),
     RAnchorStart,
     RAnchorEnd,
     RSeq(RegexAst, RegexAst),
@@ -287,7 +287,7 @@ verified def parseCharClass(src: String, len: Int, pPos: Cell Int): Result Regex
         match loopRes { Err(e) -> Err(e), Ok(_) -> Ok(REmpty) }
     } else {
         if (negated) classInvert(bm) else ();
-        Ok(RClass(arrayFreeze(bm)))
+        Ok(RClass(bm))
     }
 }
 
@@ -404,7 +404,7 @@ verified def parseAtom(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int)
         if (esc < 0) Err("regex: trailing backslash '\\'")
         else {
             let bm = arrayNew(8, 0);
-            if (addShorthandToClass(bm, esc)) Ok(RClass(arrayFreeze(bm)))
+            if (addShorthandToClass(bm, esc)) Ok(RClass(bm))
             else Ok(RLit(escapeLiteralByte(esc)))
         }
     } else if (c == 42 || c == 43 || c == 63 || c == 123) {
@@ -456,42 +456,31 @@ verified def parseQuant(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int
     }
 }
 
-verified def parseSeqLoop(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int, cur: RegexAst, hasAny: Bool): Result RegexAst String
+verified def parseSeq(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
     requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
     ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
 = {
     let c = pPeek(src, len, cellGet(pPos));
     if (c < 0 || c == 124 || c == 41) {
-        Ok(cur)
+        Ok(REmpty)
     } else {
         let rPart = parseQuant(src, len, pPos, pGroups);
         if (match rPart { Err(_) -> true, Ok(_) -> false }) rPart
         else {
             let part = match rPart { Ok(p) -> p, Err(_) -> REmpty };
-            let nextCur = if (!hasAny) part else RSeq(cur, part);
-            parseSeqLoop(src, len, pPos, pGroups, nextCur, true)
+            let nextC = pPeek(src, len, cellGet(pPos));
+            if (nextC < 0 || nextC == 124 || nextC == 41) {
+                Ok(part)
+            } else {
+                let rRest = parseSeq(src, len, pPos, pGroups);
+                if (match rRest { Err(_) -> true, Ok(_) -> false }) rRest
+                else {
+                    let rest = match rRest { Ok(q) -> q, Err(_) -> REmpty };
+                    Ok(RSeq(part, rest))
+                }
+            }
         }
     }
-}
-
-verified def parseSeq(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
-    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
-    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
-= parseSeqLoop(src, len, pPos, pGroups, REmpty, false)
-
-verified def parseAltLoop(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int, acc: RegexAst): Result RegexAst String
-    requires len == strLen(src) && 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= 0 && cellGet(pGroups) <= 1000000
-    ensures 0 <= cellGet(pPos) && cellGet(pPos) <= len && cellGet(pGroups) >= old(cellGet(pGroups)) && cellGet(pGroups) <= 1000000
-= if (pPeek(src, len, cellGet(pPos)) == 124) {
-    let _ = pNext(src, len, pPos);
-    let rRhs = parseSeq(src, len, pPos, pGroups);
-    if (match rRhs { Err(_) -> true, Ok(_) -> false }) rRhs
-    else {
-        let rhs = match rRhs { Ok(a) -> a, Err(_) -> REmpty };
-        parseAltLoop(src, len, pPos, pGroups, RAlt(acc, rhs))
-    }
-} else {
-    Ok(acc)
 }
 
 verified def parseAlt(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int): Result RegexAst String
@@ -502,7 +491,17 @@ verified def parseAlt(src: String, len: Int, pPos: Cell Int, pGroups: Cell Int):
     if (match rLhs { Err(_) -> true, Ok(_) -> false }) rLhs
     else {
         let lhs = match rLhs { Ok(a) -> a, Err(_) -> REmpty };
-        parseAltLoop(src, len, pPos, pGroups, lhs)
+        if (pPeek(src, len, cellGet(pPos)) == 124) {
+            let _ = pNext(src, len, pPos);
+            let rRhs = parseAlt(src, len, pPos, pGroups);
+            if (match rRhs { Err(_) -> true, Ok(_) -> false }) rRhs
+            else {
+                let rhs = match rRhs { Ok(b) -> b, Err(_) -> REmpty };
+                Ok(RAlt(lhs, rhs))
+            }
+        } else {
+            Ok(lhs)
+        }
     }
 }
 
@@ -516,14 +515,14 @@ verified def emitInst(insts: Vec Inst, inst: Inst): Int = {
     pc
 }
 
-verified def emitRepeatMin(body: RegexAst, rem: Int, insts: Vec Inst, classes: Vec (ImmArray Int)): Void =
+verified def emitRepeatMin(body: RegexAst, rem: Int, insts: Vec Inst, classes: Vec (MutArray Int)): Void =
     if (rem <= 0) ()
     else {
         compileNode(body, insts, classes);
         emitRepeatMin(body, rem - 1, insts, classes)
     }
 
-verified def emitRepeatExtra(body: RegexAst, rem: Int, repGreedy: Bool, insts: Vec Inst, classes: Vec (ImmArray Int)): Void =
+verified def emitRepeatExtra(body: RegexAst, rem: Int, repGreedy: Bool, insts: Vec Inst, classes: Vec (MutArray Int)): Void =
     if (rem <= 0) ()
     else {
         let splitPc = emitInst(insts, ISplit(0, 0));
@@ -535,7 +534,7 @@ verified def emitRepeatExtra(body: RegexAst, rem: Int, repGreedy: Bool, insts: V
         emitRepeatExtra(body, rem - 1, repGreedy, insts, classes)
     }
 
-verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (ImmArray Int)): Void = match ast {
+verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (MutArray Int)): Void = match ast {
     REmpty -> (),
     RLit(b) -> { let _ = emitInst(insts, IChar(b)); () },
     RAny -> { let _ = emitInst(insts, IAny); () },
@@ -585,24 +584,6 @@ verified def compileNode(ast: RegexAst, insts: Vec Inst, classes: Vec (ImmArray 
     },
 }
 
-verified def thawClassBitmap(imm: ImmArray Int): MutArray Int
-    ensures r -> arrayLen(r) == 8
-= {
-    let bm = arrayNew(8, 0);
-    let wi = cellNew(0);
-    let len = immArrayLen(imm);
-    while (cellGet(wi) < 8)
-        invariant 0 <= cellGet(wi) && cellGet(wi) <= 8 && arrayLen(bm) == 8
-        decreases 8 - cellGet(wi)
-    {
-        let w = cellGet(wi);
-        let v = if (w < len) immArrayGet(imm, w) else 0;
-        arraySet(bm, w, v);
-        cellSet(wi, w + 1)
-    };
-    bm
-}
-
 /// Compile a regular expression pattern into a reusable `Regex`.
 pub verified def compile(pattern: String): Result Regex String = {
     let patLen = strLen(pattern);
@@ -613,7 +594,7 @@ pub verified def compile(pattern: String): Result Regex String = {
         Err("regex: unexpected trailing ')'")
     } else {
         let insts: Vec Inst = vecNew();
-        let classes: Vec (ImmArray Int) = vecNew();
+        let classes: Vec (MutArray Int) = vecNew();
         let _ = emitInst(insts, ISave(0));
         compileNode(ast, insts, classes);
         let _ = emitInst(insts, ISave(1));
@@ -637,7 +618,6 @@ pub verified def compile(pattern: String): Result Regex String = {
                 cellSet(i, idx + 1)
             };
 
-            let emptyImm = arrayFreeze(arrayNew(8, 0));
             let emptyCls = arrayNew(8, 0);
             let clsArr = arrayNew(nClasses, emptyCls);
             let c = cellNew(0);
@@ -646,7 +626,7 @@ pub verified def compile(pattern: String): Result Regex String = {
                 decreases nClasses - cellGet(c)
             {
                 let idx = cellGet(c);
-                arraySet(clsArr, idx, thawClassBitmap(vecGetOr(classes, idx, emptyImm)));
+                arraySet(clsArr, idx, vecGetOr(classes, idx, emptyCls));
                 cellSet(c, idx + 1)
             };
 

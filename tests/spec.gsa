@@ -197,6 +197,17 @@ def main(): Void = {
         },
         Err(e) -> assertTrue(e, false)
     };
+    match compile("[a]{2}") {
+        Ok(r) -> {
+            assertTrue("repeat_class_shared_count", arrayLen(r.reClasses) == 2);
+            let bm0 = arrayGet(r.reClasses, 0);
+            let idx = 98 >>> 5;
+            let bit = 1 << (98 & 31);
+            arraySet(bm0, idx, arrayGet(bm0, idx) | bit);
+            assertTrue("repeat_class_shared_bb", isFullMatch(r, "bb"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
 
     printLn("regex: all tests passed")
 }
