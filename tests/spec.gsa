@@ -1,5 +1,5 @@
 use regex.{
-    Regex, RegexMatch,
+    Regex, MkRegex, RegexMatch,
     compile, regexPattern, regexGroupCount,
     isMatch, isFullMatch, find, findFrom, findAll, matchGroup,
     replace, replaceAll, split
@@ -125,6 +125,120 @@ def main(): Void = {
     assertTrue("err_dangling_quant", match compile("*abc") { Ok(_) -> false, Err(_) -> true });
     assertTrue("err_bad_range", match compile("[z-a]") { Ok(_) -> false, Err(_) -> true });
     assertTrue("err_bad_brace", match compile("a{5,2}") { Ok(_) -> false, Err(_) -> true });
+
+    // 9. Verified contract & boundary regressions
+    assertTrue("err_brace_too_large", match compile("a{1001}") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_trailing_backslash", match compile("\\") { Ok(_) -> false, Err(_) -> true });
+    assertTrue("err_unmatched_rparen", match compile("abc)") { Ok(_) -> false, Err(_) -> true });
+    match compile("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)") {
+        Ok(r) -> assertTrue("ten_groups_count", regexGroupCount(r) == 10),
+        Err(e) -> assertTrue(e, false)
+    };
+
+    match compile("a{0}") {
+        Ok(r) -> assertTrue("brace_zero_empty", isMatch(r, "")),
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("(?:ab)+") {
+        Ok(r) -> {
+            assertEq("noncap_text", "abab", match find(r, "abab") { Some(m) -> m.matchText, None -> "" });
+            assertTrue("noncap_no_group", match find(r, "abab") {
+                Some(m) -> match matchGroup(m, 1) { None -> true, Some(_) -> false },
+                None -> false
+            })
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("[0-9]+") {
+        Ok(r) -> {
+            assertTrue("findFrom_neg", match findFrom(r, "a12b", -5) { Some(m) -> m.matchText == "12", None -> false });
+            assertTrue("findFrom_oob", match findFrom(r, "a12b", 99) { None -> true, Some(_) -> false });
+            assertTrue("findAll_from_empty_input", listLen(findAll(r, "")) == 0)
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("a*") {
+        Ok(r) -> {
+            assertTrue("empty_match_bounds", match find(r, "bbb") {
+                Some(m) -> m.matchStart == 0 && m.matchEnd == 0 && m.matchText == "",
+                None -> false
+            });
+            assertEq("empty_replaceAll", "xxbx", replaceAll(r, "ab", "x"));
+            assertEq("empty_split_join", "||b|", strJoin(split(r, "ab"), "|"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("(a)") {
+        Ok(r) -> {
+            assertEq("missing_group_repl", "/a/a/$", replace(r, "a", "$9/$1/$0/$"));
+            match find(r, "a") {
+                Some(m) -> {
+                    assertTrue("group_neg", match matchGroup(m, -1) { None -> true, Some(_) -> false });
+                    assertTrue("group_oob", match matchGroup(m, 99) { None -> true, Some(_) -> false })
+                },
+                None -> assertTrue("find a", false)
+            }
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("[a-z]") {
+        Ok(r) -> {
+            assertTrue("reClasses_mutarray_compat", arrayLen(r.reClasses) == 1 && arrayLen(r.reInsts) == r.reInstCount);
+            let bigClasses = arrayNew(1000001, arrayGet(r.reClasses, 0));
+            let bigRe = MkRegex {
+                rePattern: r.rePattern,
+                reGroupCount: r.reGroupCount,
+                reInsts: r.reInsts,
+                reInstCount: r.reInstCount,
+                reClasses: bigClasses,
+            };
+            assertTrue("reClasses_over_1m_match", isMatch(bigRe, "b"));
+            assertTrue("reClasses_over_1m_nomatch", !isMatch(bigRe, "1"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    match compile("[a]{2}") {
+        Ok(r) -> {
+            assertTrue("repeat_class_shared_count", arrayLen(r.reClasses) == 2);
+            let bm0 = arrayGet(r.reClasses, 0);
+            let idx = 98 >>> 5;
+            let bit = 1 << (98 & 31);
+            arraySet(bm0, idx, arrayGet(bm0, idx) | bit);
+            assertTrue("repeat_class_shared_bb", isFullMatch(r, "bb"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    let seqBuf = bufNew();
+    let seqI = cellNew(0);
+    while (cellGet(seqI) < 3000) {
+        bufPushByte(seqBuf, 97);
+        cellSet(seqI, cellGet(seqI) + 1)
+    };
+    let longSeq = bufToString(seqBuf);
+    match compile(longSeq) {
+        Ok(r) -> {
+            assertTrue("long_flat_seq_match", isFullMatch(r, longSeq));
+            assertTrue("long_flat_seq_nomatch", !isFullMatch(r, longSeq + "a"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
+    let altBuf = bufNew();
+    let altI = cellNew(0);
+    while (cellGet(altI) < 2000) {
+        bufPushByte(altBuf, 120);
+        bufPushByte(altBuf, 124);
+        cellSet(altI, cellGet(altI) + 1)
+    };
+    bufPushByte(altBuf, 122);
+    let longAlt = bufToString(altBuf);
+    match compile(longAlt) {
+        Ok(r) -> {
+            assertTrue("long_flat_alt_match_first", isFullMatch(r, "x"));
+            assertTrue("long_flat_alt_match_last", isFullMatch(r, "z"));
+            assertTrue("long_flat_alt_nomatch", !isFullMatch(r, "y"))
+        },
+        Err(e) -> assertTrue(e, false)
+    };
 
     printLn("regex: all tests passed")
 }
