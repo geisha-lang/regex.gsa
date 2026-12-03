@@ -78,11 +78,11 @@ def main(): Void = {
     // 4. Capturing groups & non-capturing groups
     let rCap = mustCompile("(?:https?://)([a-z0-9.-]+):(\\d+)");
     assertEq("cap_count", "2", intToStr(regexGroupCount(rCap)));
-    match find(rCap, "url=https://api.geisha.dev:8443/v1") {
+    match find(rCap, "url=https://api.sidra.dev:8443/v1") {
         None -> { eprintLn("FAIL [cap_find]: expected match"); exit(1) },
         Some(m) -> {
-            assertEq("cap_g0", "https://api.geisha.dev:8443", match matchGroup(m, 0) { Some(s) -> s, None -> "" });
-            assertEq("cap_g1", "api.geisha.dev", match matchGroup(m, 1) { Some(s) -> s, None -> "" });
+            assertEq("cap_g0", "https://api.sidra.dev:8443", match matchGroup(m, 0) { Some(s) -> s, None -> "" });
+            assertEq("cap_g1", "api.sidra.dev", match matchGroup(m, 1) { Some(s) -> s, None -> "" });
             assertEq("cap_g2", "8443", match matchGroup(m, 2) { Some(s) -> s, None -> "" });
             assertTrue("cap_g3_none", match matchGroup(m, 3) { Some(_) -> false, None -> true })
         },

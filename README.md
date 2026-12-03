@@ -1,6 +1,6 @@
-# regex.gsa (`geisha-lang/regex.gsa`)
+# regex.sdr (`sidra-lang/regex.sdr`)
 
-Pure-Geisha Thompson NFA / PikeVM regular expression engine with guaranteed $O(M \cdot N)$ worst-case matching time (zero catastrophic backtracking / ReDoS immunity). Portable across `native` (Linux / macOS / Windows), `wasm32`, and `js`.
+Pure-Sidra Thompson NFA / PikeVM regular expression engine with guaranteed $O(M \cdot N)$ worst-case matching time (zero catastrophic backtracking / ReDoS immunity). Portable across `native` (Linux / macOS / Windows), `wasm32`, and `js`.
 
 ## Supported Syntax
 
@@ -29,10 +29,10 @@ Pure-Geisha Thompson NFA / PikeVM regular expression engine with guaranteed $O(M
 
 ```toml
 [deps]
-regex = { git = "github.com/geisha-lang/regex.gsa", version = "0.1.1" }
+regex = { git = "github.com/sidra-lang/regex.sdr", version = "0.1.1" }
 ```
 
-```geisha
+```sidra
 use regex.{compile, find, matchGroup, replaceAll}
 use std.result.{Ok, Err}
 use std.option.{Some, None}

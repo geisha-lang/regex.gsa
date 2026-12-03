@@ -1,4 +1,4 @@
-// Pure-Geisha Thompson NFA / PikeVM regular expression engine (`regex`).
+// Pure-Sidra Thompson NFA / PikeVM regular expression engine (`regex`).
 // Guarantees O(M * N) worst-case matching time with zero catastrophic backtracking.
 // Portable across native (Linux/macOS/Windows), wasm32, and JS targets.
 
